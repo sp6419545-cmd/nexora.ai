@@ -1,0 +1,291 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant aurora (&:where(.aurora, .aurora *));
+@custom-variant amoled (&:where(.amoled, .amoled *));
+
+:root {
+  --nx-accent: #4f46e5;
+  --nx-accent-2: #7c3aed;
+  --nx-accent-soft: rgba(79, 70, 229, 0.14);
+  --nx-accent-ring: rgba(99, 102, 241, 0.35);
+  --nx-font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  body {
+    font-family: var(--nx-font-sans);
+  }
+  code, pre, kbd {
+    font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+/* ============================================================================
+   NEXORA THEME STUDIO — Backgrounds, Contrast, Cards, Nav, Sidebar & Buttons
+   Scoped safely so <canvas> WebGL/2D game screens and CTA button contrast remain pristine
+   ============================================================================ */
+@keyframes nexoraAuroraShift {
+  0% {
+    background-position: 0% 35%, 100% 65%, 50% 0%;
+  }
+  50% {
+    background-position: 100% 45%, 0% 40%, 60% 100%;
+  }
+  100% {
+    background-position: 0% 35%, 100% 65%, 50% 0%;
+  }
+}
+
+/* Light Background Variations */
+html[data-nx-contrast="light"][data-nx-bg="gradient"] body {
+  background-color: #f8fafc;
+  background-image:
+    radial-gradient(ellipse 65% 50% at 10% 0%, var(--nx-accent-soft), transparent 65%),
+    radial-gradient(ellipse 60% 45% at 92% 12%, rgba(56, 189, 248, 0.12), transparent 65%),
+    linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+  background-attachment: fixed;
+}
+
+html[data-nx-contrast="light"][data-nx-bg="grid_subtle"] body {
+  background-color: #f8fafc;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+html[data-nx-contrast="light"][data-nx-bg="aurora_mesh"] body {
+  background-color: #f8fafc;
+  background-image:
+    radial-gradient(ellipse 70% 50% at 20% 10%, var(--nx-accent-soft), transparent 62%),
+    radial-gradient(ellipse 60% 50% at 80% 85%, rgba(16, 185, 129, 0.10), transparent 65%);
+  background-attachment: fixed;
+}
+
+/* Dark Background Variations */
+html[data-nx-contrast="dark"][data-nx-bg="gradient"] body {
+  background-color: #040816;
+  background-image:
+    radial-gradient(ellipse 65% 50% at 15% 8%, var(--nx-accent-soft), transparent 65%),
+    radial-gradient(ellipse 55% 45% at 88% 85%, rgba(56, 189, 248, 0.10), transparent 65%),
+    linear-gradient(155deg, #040816 0%, #0b1124 55%, #090d1e 100%);
+  background-attachment: fixed;
+}
+
+html[data-nx-contrast="dark"][data-nx-bg="grid_subtle"] body {
+  background-color: #050814;
+  background-image:
+    radial-gradient(ellipse 60% 45% at 50% 0%, var(--nx-accent-soft), transparent 68%),
+    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 32px 32px, 32px 32px;
+  background-attachment: fixed;
+}
+
+/* Aurora Sky Mesh */
+html.aurora body,
+html[data-nx-contrast="dark"][data-nx-bg="aurora_mesh"] body {
+  background-color: #050a1e;
+  background-image:
+    radial-gradient(ellipse 68% 55% at 15% 10%, rgba(56, 189, 248, 0.20), transparent 65%),
+    radial-gradient(ellipse 62% 52% at 85% 20%, var(--nx-accent-soft), transparent 68%),
+    radial-gradient(ellipse 75% 58% at 50% 95%, rgba(20, 184, 166, 0.16), transparent 70%),
+    linear-gradient(145deg, #04091b 0%, #091330 48%, #120d2e 100%);
+  background-attachment: fixed;
+  background-size: 160% 160%, 160% 160%, 140% 140%, 100% 100%;
+  animation: nexoraAuroraShift 22s ease-in-out infinite;
+  color: #e2e8f0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.aurora body,
+  html[data-nx-contrast="dark"][data-nx-bg="aurora_mesh"] body {
+    animation: none;
+  }
+}
+
+/* AMOLED Pure Black Mode */
+html.amoled body,
+html[data-nx-contrast="amoled"] body,
+html[data-nx-bg="amoled_pure"] body {
+  background-color: #000000 !important;
+  background-image: none !important;
+  color: #f8fafc;
+}
+
+html.amoled .dark\:bg-slate-950,
+html.amoled main {
+  background-color: #000000;
+}
+
+html.amoled .dark\:bg-slate-900:not([data-testid*="canvas"]),
+html.amoled header.sticky,
+html.amoled aside,
+html.amoled nav[aria-label="Bottom taskbar"] {
+  background-color: #07080d !important;
+  border-color: rgba(255, 255, 255, 0.11) !important;
+}
+
+/* Aurora Glass Shell */
+html.aurora .aurora-app-shell {
+  background: transparent !important;
+}
+
+html.aurora header.sticky,
+html.aurora aside,
+html.aurora nav[aria-label="Bottom taskbar"] {
+  background-color: rgba(8, 15, 38, 0.80) !important;
+  border-color: rgba(99, 179, 237, 0.22) !important;
+  box-shadow: 0 8px 32px rgba(8, 25, 64, 0.45);
+}
+
+html.aurora .dark\:bg-slate-900:not([data-testid*="canvas"]),
+html.aurora :is(div, section, article, aside, header, nav, dialog, form, main, footer).bg-white:not([data-testid*="canvas"]) {
+  background-color: rgba(11, 20, 48, 0.72) !important;
+  border-color: rgba(56, 189, 248, 0.22) !important;
+  box-shadow: 0 4px 28px rgba(14, 165, 233, 0.08), inset 0 1px 0 rgba(186, 230, 253, 0.08);
+}
+
+html.aurora .dark\:bg-slate-950,
+html.aurora :is(div, section, article, aside, header, nav, dialog, form, main, footer).bg-slate-50 {
+  background-color: rgba(7, 13, 34, 0.68) !important;
+}
+
+html.aurora .dark\:bg-slate-800,
+html.aurora .dark\:bg-slate-800\/60,
+html.aurora .dark\:bg-slate-800\/70,
+html.aurora .dark\:bg-slate-800\/80 {
+  background-color: rgba(17, 29, 68, 0.74) !important;
+}
+
+html.aurora .dark\:border-slate-800,
+html.aurora .dark\:border-slate-700,
+html.aurora .border-slate-200 {
+  border-color: rgba(96, 165, 250, 0.22) !important;
+}
+
+html.aurora input:not([type="checkbox"]):not([type="radio"]),
+html.aurora select,
+html.aurora textarea {
+  background-color: rgba(9, 17, 42, 0.85) !important;
+  border-color: rgba(56, 189, 248, 0.28) !important;
+  color: #f1f5f9 !important;
+}
+
+/* Theme Studio Navigation Bar Styles */
+html[data-nx-nav="floating"] header.sticky {
+  margin: 0.5rem 0.75rem 0;
+  border-radius: 1rem;
+  border: 1px solid var(--nx-accent-ring);
+  box-shadow: 0 10px 28px -12px var(--nx-accent-ring);
+}
+
+html[data-nx-nav="minimal_border"] header.sticky {
+  box-shadow: none !important;
+  border-bottom-width: 2px;
+  border-bottom-color: var(--nx-accent-soft);
+}
+
+html[data-nx-nav="solid"] header.sticky {
+  backdrop-filter: none !important;
+}
+
+/* Theme Studio Sidebar Styles */
+html[data-nx-sidebar="tinted"] aside {
+  background-image: linear-gradient(180deg, var(--nx-accent-soft) 0%, transparent 45%);
+}
+
+html[data-nx-sidebar="elevated_glass"] aside {
+  box-shadow: 6px 0 32px -18px var(--nx-accent-ring);
+}
+
+@media (min-width: 768px) {
+  html[data-nx-sidebar="compact_rail"] aside:not(.md\:w-20) {
+    width: 14rem;
+  }
+  html[data-nx-sidebar="compact_rail"] aside button {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+}
+
+/* Theme Studio Card Styles (strictly scoped to structural containers, never canvases or buttons) */
+html[data-nx-card="neon_outline"] :is(section, article).rounded-2xl,
+html[data-nx-card="neon_outline"] :is(section, article).rounded-3xl {
+  border-color: var(--nx-accent-ring) !important;
+  box-shadow: 0 0 0 1px var(--nx-accent-soft), 0 12px 28px -16px var(--nx-accent-ring);
+}
+
+html[data-nx-card="flat_bordered"] :is(section, article).rounded-2xl,
+html[data-nx-card="flat_bordered"] :is(section, article).rounded-3xl {
+  box-shadow: none !important;
+}
+
+html[data-nx-card="glass"][data-nx-contrast="light"] :is(section, article).bg-white {
+  background-color: rgba(255, 255, 255, 0.82) !important;
+}
+
+/* Theme Studio Accent Primary Buttons */
+html[data-nx-accent] button.bg-indigo-600,
+html[data-nx-accent] button.from-purple-600.to-indigo-600 {
+  background-color: var(--nx-accent);
+  background-image: linear-gradient(135deg, var(--nx-accent) 0%, var(--nx-accent-2) 100%);
+  box-shadow: 0 4px 16px -4px var(--nx-accent-ring);
+}
+
+html[data-nx-button="pill"] button.bg-indigo-600,
+html[data-nx-button="pill"] button[data-testid*="play-"],
+html[data-nx-button="pill"] button.from-purple-600.to-indigo-600 {
+  border-radius: 9999px !important;
+}
+
+html[data-nx-button="sharp_outline"] button.bg-indigo-600,
+html[data-nx-button="sharp_outline"] button.from-purple-600.to-indigo-600 {
+  border-radius: 0.375rem !important;
+}
+
+html[data-nx-button="soft_flat"] button.bg-indigo-600,
+html[data-nx-button="soft_flat"] button.from-purple-600.to-indigo-600 {
+  background-image: none !important;
+  background-color: var(--nx-accent) !important;
+  box-shadow: none !important;
+}
+
+/* Theme Studio Icon Shape overrides for Sidebar/Toolbar badges */
+html[data-nx-icon-shape="circle"] aside button,
+html[data-nx-icon-shape="circle"] .nx-themed-icon {
+  border-radius: 9999px !important;
+}
+html[data-nx-icon-shape="sharp"] aside button,
+html[data-nx-icon-shape="sharp"] .nx-themed-icon {
+  border-radius: 0.25rem !important;
+}
+html[data-nx-icon-shape="squircle"] aside button,
+html[data-nx-icon-shape="squircle"] .nx-themed-icon {
+  border-radius: 0.95rem !important;
+}
+
+/* Custom smooth scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.4);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
+}
+
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.5rem 0;
+}

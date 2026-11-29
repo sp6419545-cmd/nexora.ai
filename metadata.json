@@ -1,0 +1,8 @@
+{
+  "name": "NEXORA AI — All-in-One Learning Platform",
+  "description": "Premier EdTech platform for Class 8-12, JEE Foundation, JEE Main and Advanced with AI Assistant, Virtual Labs, Test Series, and Study Materials.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
