@@ -226,19 +226,37 @@ var firebase_applet_config_default = {
 	oAuthClientId: "75500838991-sfl3le5p60ctepogl3m3irm9aiaka2u1.apps.googleusercontent.com",
 	recaptchaSiteKey: ""
 };
+// src/utils/firestoreErrors.ts
+function extractFirestoreErrorCodeAndMessage(error) {
+	if (!error || typeof error !== "object") return {
+		code: "",
+		message: String(error ?? "").toLowerCase()
+	};
+	const rec = error;
+	return {
+		code: typeof rec.code === "string" ? rec.code.toLowerCase() : "",
+		message: typeof rec.message === "string" ? rec.message.toLowerCase() : String(error).toLowerCase()
+	};
+}
+function isPermissionFirestoreError(error) {
+	const { code, message } = extractFirestoreErrorCodeAndMessage(error);
+	return code === "permission-denied" || code === "unauthenticated" || message.includes("missing or insufficient permissions") || message.includes("permission-denied") || message.includes("permission_denied");
+}
 // src/firebase.ts
 var viteEnv = typeof import.meta !== "undefined" && {
 	"BASE_URL": "/",
 	"DEV": false,
 	"MODE": "production",
 	"PROD": true,
-	"SSR": false
+	"SSR": false,
+	"VITE_API_BASE_URL": "4646464"
 } ? {
 	"BASE_URL": "/",
 	"DEV": false,
 	"MODE": "production",
 	"PROD": true,
-	"SSR": false
+	"SSR": false,
+	"VITE_API_BASE_URL": "4646464"
 } : {};
 var resolvedFirebaseConfig = {
 	...firebase_applet_config_default,
@@ -299,21 +317,32 @@ function handleFirestoreError(error, operationType, path) {
 }
 var connectionProbeRetryBound = false;
 var networkLifecycleBound = false;
+var isFirestoreNetworkPaused = false;
+async function pauseFirestoreNetwork() {
+	if (isFirestoreNetworkPaused) return;
+	isFirestoreNetworkPaused = true;
+	await disableNetwork(db).catch(() => {});
+}
+async function resumeFirestoreNetwork() {
+	if (!isFirestoreNetworkPaused) return;
+	isFirestoreNetworkPaused = false;
+	await enableNetwork(db).catch(() => {});
+}
 function bindNetworkLifecycleHandlers() {
 	if (typeof window === "undefined" || networkLifecycleBound) return;
 	networkLifecycleBound = true;
 	window.addEventListener("offline", () => {
-		disableNetwork(db).catch(() => {});
+		pauseFirestoreNetwork();
 	});
 	window.addEventListener("online", () => {
 		(async () => {
 			try {
 				await auth.authStateReady();
 				if (auth.currentUser) await auth.currentUser.getIdToken(false);
-				await enableNetwork(db);
+				await resumeFirestoreNetwork();
 				await testConnection();
 			} catch {
-				disableNetwork(db).catch(() => {});
+				await pauseFirestoreNetwork();
 			}
 		})();
 	});
@@ -322,7 +351,7 @@ async function testConnection() {
 	bindNetworkLifecycleHandlers();
 	try {
 		if (typeof navigator !== "undefined" && navigator.onLine === false) {
-			await disableNetwork(db).catch(() => {});
+			await pauseFirestoreNetwork();
 			if (typeof window !== "undefined" && !connectionProbeRetryBound) {
 				connectionProbeRetryBound = true;
 				window.addEventListener("online", () => {
@@ -340,17 +369,17 @@ async function testConnection() {
 			try {
 				await auth.currentUser.getIdToken(false);
 			} catch {
-				await disableNetwork(db).catch(() => {});
+				await pauseFirestoreNetwork();
 				return false;
 			}
 		}
-		await enableNetwork(db).catch(() => {});
+		await resumeFirestoreNetwork();
 		await getDocFromServer(doc(db, "test", "connection"));
 		return true;
 	} catch (error) {
 		const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
 		if (msg.includes("the client is offline") || msg.includes("unavailable") || msg.includes("network-request-failed")) {
-			await disableNetwork(db).catch(() => {});
+			await pauseFirestoreNetwork();
 			console.warn("Firebase client is offline or network connectivity is degraded.");
 		}
 		return false;
@@ -413,13 +442,29 @@ function subscribeUserFlashcardDecks(userId, onUpdate) {
 	}
 	const colPath = `users/${userId}/flashcardDecks`;
 	const q = query(collection(db, "users", userId, "flashcardDecks"), orderBy("updatedAtMs", "desc"), limit(60));
-	return onSnapshot(q, (snap) => {
+	let isDisposed = false;
+	const unsubscribe = onSnapshot(q, (snap) => {
+		if (isDisposed) return;
 		const decks = snap.docs.map((d) => d.data());
 		saveLocalFlashcardDecks(userId, decks);
 		onUpdate(decks);
 	}, (error) => {
-		handleFirestoreError(error, OperationType.LIST, colPath);
+		if (isPermissionFirestoreError(error)) handleFirestoreError(error, OperationType.LIST, colPath);
+		console.warn(`Flashcard listener notice (${colPath}), falling back to one-time sync:`, error);
+		getDocs(q).then((snap) => {
+			if (isDisposed) return;
+			const decks = snap.docs.map((d) => d.data());
+			saveLocalFlashcardDecks(userId, decks);
+			onUpdate(decks);
+		}).catch((fallbackErr) => {
+			if (isPermissionFirestoreError(fallbackErr)) handleFirestoreError(fallbackErr, OperationType.LIST, colPath);
+			if (!isDisposed) onUpdate(loadLocalFlashcardDecks(userId));
+		});
 	});
+	return () => {
+		isDisposed = true;
+		unsubscribe();
+	};
 }
 async function saveFlashcardDeckToStore(userId, deck, isAuthenticatedFirebaseUser) {
 	const safeDeck = normalizeDeckForPersistence(userId, deck);
@@ -502,13 +547,29 @@ function subscribeUserCodingProjects(userId, onUpdate) {
 	}
 	const colPath = `users/${userId}/codingProjects`;
 	const q = query(collection(db, "users", userId, "codingProjects"), orderBy("updatedAtMs", "desc"), limit(40));
-	return onSnapshot(q, (snap) => {
+	let isDisposed = false;
+	const unsubscribe = onSnapshot(q, (snap) => {
+		if (isDisposed) return;
 		const list = snap.docs.map((d) => d.data());
 		saveLocalCodingProjects(userId, list);
 		onUpdate(list);
 	}, (error) => {
-		handleFirestoreError(error, OperationType.LIST, colPath);
+		if (isPermissionFirestoreError(error)) handleFirestoreError(error, OperationType.LIST, colPath);
+		console.warn(`Coding projects listener notice (${colPath}), falling back to one-time sync:`, error);
+		getDocs(q).then((snap) => {
+			if (isDisposed) return;
+			const list = snap.docs.map((d) => d.data());
+			saveLocalCodingProjects(userId, list);
+			onUpdate(list);
+		}).catch((fallbackErr) => {
+			if (isPermissionFirestoreError(fallbackErr)) handleFirestoreError(fallbackErr, OperationType.LIST, colPath);
+			if (!isDisposed) onUpdate(loadLocalCodingProjects(userId));
+		});
 	});
+	return () => {
+		isDisposed = true;
+		unsubscribe();
+	};
 }
 async function saveCodingProjectToStore(userId, project, isAuthenticatedFirebaseUser) {
 	const safeProject = normalizeProjectForPersistence(userId, project);
@@ -24507,14 +24568,14 @@ var AppProvider = ({ children }) => {
 			unsubAdminXpPurchases();
 		};
 	}, [
-		firebaseUser,
+		firebaseUser?.uid,
 		isAdmin,
 		firestoreReady,
 		authLoading
 	]);
 	(0, import_react.useEffect)(() => {
 		if (authLoading) return;
-		const activeUid = firebaseUser && firestoreReady ? firebaseUser.uid : "guest";
+		const activeUid = firebaseUser?.uid && firestoreReady ? firebaseUser.uid : "guest";
 		const unsubDecks = subscribeUserFlashcardDecks(activeUid, setFlashcardDecks);
 		const unsubProjects = subscribeUserCodingProjects(activeUid, setCodingProjects);
 		return () => {
@@ -24523,7 +24584,7 @@ var AppProvider = ({ children }) => {
 		};
 	}, [
 		authLoading,
-		firebaseUser,
+		firebaseUser?.uid,
 		firestoreReady
 	]);
 	const refreshBankQuestions = async () => {
@@ -25009,7 +25070,7 @@ var AppProvider = ({ children }) => {
 		};
 		const scheduleTokenRecovery = (fbUser) => {
 			clearTokenRetry();
-			disableNetwork(db).catch(() => {});
+			pauseFirestoreNetwork();
 			const attemptRecover = async () => {
 				if (isDisposed || !auth.currentUser || auth.currentUser.uid !== fbUser.uid) {
 					clearTokenRetry();
@@ -25018,7 +25079,7 @@ var AppProvider = ({ children }) => {
 				try {
 					await fbUser.getIdToken(false);
 					clearTokenRetry();
-					await enableNetwork(db).catch(() => {});
+					await resumeFirestoreNetwork();
 					await hydrateAuthenticatedUser(fbUser);
 				} catch {
 					if (!isDisposed) retryTimerId = window.setTimeout(() => {
@@ -25054,7 +25115,7 @@ var AppProvider = ({ children }) => {
 				const tokenOk = await acquireTokenWithRetries(fbUser);
 				if (isDisposed) return;
 				if (tokenOk) {
-					await enableNetwork(db).catch(() => {});
+					await resumeFirestoreNetwork();
 					await hydrateAuthenticatedUser(fbUser);
 				} else scheduleTokenRecovery(fbUser);
 			} else {
@@ -25062,7 +25123,7 @@ var AppProvider = ({ children }) => {
 				setNeedsRegistration(false);
 				setFirestoreReady(false);
 				setServerAdminVerified(false);
-				if (typeof navigator === "undefined" || navigator.onLine !== false) enableNetwork(db).catch(() => {});
+				if (typeof navigator === "undefined" || navigator.onLine !== false) resumeFirestoreNetwork();
 				setUnreadChatCount(0);
 				setDirectoryUsers([]);
 				setPendingChessInvites([]);
@@ -98039,7 +98100,7 @@ function installCapacitorApiFetchBridge() {
 	const cap = window.Capacitor;
 	if (!(typeof cap?.isNativePlatform === "function" ? Boolean(cap.isNativePlatform()) : isNativeCapacitorOrigin(window.location.origin, false))) return;
 	fetchBridgeInstalled = true;
-	const envBase = "";
+	const envBase = typeof import.meta !== "undefined" && "4646464" ? String("4646464") : "";
 	let savedBase = "";
 	try {
 		savedBase = window.localStorage.getItem("nexora_api_base_url") || "";

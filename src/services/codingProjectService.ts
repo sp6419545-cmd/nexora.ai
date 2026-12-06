@@ -4,7 +4,9 @@ import {
   db,
   deleteDoc,
   doc,
+  getDocs,
   handleFirestoreError,
+  isPermissionFirestoreError,
   limit,
   onSnapshot,
   OperationType,
@@ -78,17 +80,41 @@ export function subscribeUserCodingProjects(
 
   const colPath = `users/${userId}/codingProjects`;
   const q = query(collection(db, 'users', userId, 'codingProjects'), orderBy('updatedAtMs', 'desc'), limit(40));
-  return onSnapshot(
+  let isDisposed = false;
+  const unsubscribe = onSnapshot(
     q,
     (snap) => {
+      if (isDisposed) return;
       const list = snap.docs.map((d) => d.data() as CodingProject);
       saveLocalCodingProjects(userId, list);
       onUpdate(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, colPath);
+      if (isPermissionFirestoreError(error)) {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      }
+      console.warn(`Coding projects listener notice (${colPath}), falling back to one-time sync:`, error);
+      void getDocs(q)
+        .then((snap) => {
+          if (isDisposed) return;
+          const list = snap.docs.map((d) => d.data() as CodingProject);
+          saveLocalCodingProjects(userId, list);
+          onUpdate(list);
+        })
+        .catch((fallbackErr) => {
+          if (isPermissionFirestoreError(fallbackErr)) {
+            handleFirestoreError(fallbackErr, OperationType.LIST, colPath);
+          }
+          if (!isDisposed) {
+            onUpdate(loadLocalCodingProjects(userId));
+          }
+        });
     }
   );
+  return () => {
+    isDisposed = true;
+    unsubscribe();
+  };
 }
 
 export async function saveCodingProjectToStore(

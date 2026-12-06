@@ -14,12 +14,26 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !isCapacitorNative) {
-  registerSW({
-    immediate: true,
-    onRegisterError(error) {
-      console.warn('Service worker registration notice:', error);
-    },
-  });
+  if (import.meta.env.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        regs.forEach((reg) => {
+          const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+          if (scriptUrl.includes('dev-sw')) {
+            reg.unregister().catch(() => {});
+          }
+        });
+      })
+      .catch(() => {});
+  } else {
+    registerSW({
+      immediate: true,
+      onRegisterError(error) {
+        console.warn('Service worker registration notice:', error);
+      },
+    });
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

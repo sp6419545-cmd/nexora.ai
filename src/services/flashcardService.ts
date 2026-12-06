@@ -4,7 +4,9 @@ import {
   db,
   deleteDoc,
   doc,
+  getDocs,
   handleFirestoreError,
+  isPermissionFirestoreError,
   limit,
   onSnapshot,
   OperationType,
@@ -80,17 +82,41 @@ export function subscribeUserFlashcardDecks(
 
   const colPath = `users/${userId}/flashcardDecks`;
   const q = query(collection(db, 'users', userId, 'flashcardDecks'), orderBy('updatedAtMs', 'desc'), limit(60));
-  return onSnapshot(
+  let isDisposed = false;
+  const unsubscribe = onSnapshot(
     q,
     (snap) => {
+      if (isDisposed) return;
       const decks = snap.docs.map((d) => d.data() as FlashcardDeck);
       saveLocalFlashcardDecks(userId, decks);
       onUpdate(decks);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, colPath);
+      if (isPermissionFirestoreError(error)) {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      }
+      console.warn(`Flashcard listener notice (${colPath}), falling back to one-time sync:`, error);
+      void getDocs(q)
+        .then((snap) => {
+          if (isDisposed) return;
+          const decks = snap.docs.map((d) => d.data() as FlashcardDeck);
+          saveLocalFlashcardDecks(userId, decks);
+          onUpdate(decks);
+        })
+        .catch((fallbackErr) => {
+          if (isPermissionFirestoreError(fallbackErr)) {
+            handleFirestoreError(fallbackErr, OperationType.LIST, colPath);
+          }
+          if (!isDisposed) {
+            onUpdate(loadLocalFlashcardDecks(userId));
+          }
+        });
     }
   );
+  return () => {
+    isDisposed = true;
+    unsubscribe();
+  };
 }
 
 export async function saveFlashcardDeckToStore(

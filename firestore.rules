@@ -882,7 +882,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'id', 'userId', 'topic', 'title', 'summary', 'language',
-               'length', 'voice', 'quality', 'durationSec', 'sceneCount', 'scenes', 'thumbnailDataUrl', 'createdAt', 'createdAtMs'
+               'length', 'voice', 'quality', 'aspectRatio', 'durationSec', 'sceneCount', 'scenes', 'thumbnailDataUrl', 'createdAt', 'createdAtMs'
              ]) &&
              data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
              data.userId is string && data.userId == request.auth.uid &&
@@ -893,6 +893,7 @@ service cloud.firestore {
              data.length in ['short', 'standard', 'detailed'] &&
              data.voice in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'] &&
              (!('quality' in data) || (data.quality in ['480p', '720p', '1080p'])) &&
+             (!('aspectRatio' in data) || (data.aspectRatio in ['16:9', '9:16'])) &&
              data.durationSec is number && data.durationSec > 0 && data.durationSec <= 600 &&
              data.sceneCount is number && data.sceneCount >= 1 && data.sceneCount <= 8 &&
              data.scenes is list && data.scenes.size() >= 1 && data.scenes.size() <= 8 &&

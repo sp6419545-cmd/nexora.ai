@@ -19,11 +19,14 @@ android {
     signingConfigs {
         release {
             def ksPath = System.getenv("NEXORA_KEYSTORE_PATH")
-            if (ksPath != null && file(ksPath).exists()) {
+            def ksPass = System.getenv("NEXORA_KEYSTORE_PASSWORD")
+            def ksAlias = System.getenv("NEXORA_KEY_ALIAS")
+            def ksKeyPass = System.getenv("NEXORA_KEY_PASSWORD")
+            if (ksPath != null && ksPass != null && ksAlias != null && ksKeyPass != null && file(ksPath).exists()) {
                 storeFile file(ksPath)
-                storePassword System.getenv("NEXORA_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("NEXORA_KEY_ALIAS")
-                keyPassword System.getenv("NEXORA_KEY_PASSWORD")
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword ksKeyPass
             }
         }
     }
@@ -32,6 +35,8 @@ android {
             def ksPath = System.getenv("NEXORA_KEYSTORE_PATH")
             if (ksPath != null && file(ksPath).exists()) {
                 signingConfig signingConfigs.release
+            } else if (System.getenv("CI") == "true") {
+                throw new GradleException("Missing release signing keystore environment variables on CI.")
             }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'

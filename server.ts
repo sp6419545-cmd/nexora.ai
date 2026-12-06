@@ -1497,10 +1497,19 @@ async function startServer() {
               next();
               return;
             }
-            const patched = transformed.code.replace(
-              /transport\.connect\s*\(\s*createHMRHandler\s*\(\s*handleMessage\s*\)\s*\)\s*;?/g,
-              '/* HMR WebSocket disabled in preview runtime */'
-            );
+            const patched = transformed.code
+              .replace(
+                /transport\.connect\s*\(\s*createHMRHandler\s*\(\s*handleMessage\s*\)\s*\)\s*;?/g,
+                '/* HMR WebSocket disabled in preview runtime */'
+              )
+              .replace(
+                /else\s+throw\s+new\s+SendBeforeConnectError\s*\(\s*["']send was called before connect["']\s*\)\s*;?/g,
+                'else return;'
+              )
+              .replace(
+                /else\s+throw\s+new\s+SendBeforeConnectError\s*\(\s*["']invoke was called before connect["']\s*\)\s*;?/g,
+                'else return undefined;'
+              );
             res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
             res.setHeader('Cache-Control', 'no-cache');
             res.send(patched);

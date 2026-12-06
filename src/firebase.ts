@@ -51,6 +51,10 @@ import {
   deleteObject,
 } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  isPermissionFirestoreError,
+  isTransientTargetCollisionError,
+} from './utils/firestoreErrors';
 
 const viteEnv: Record<string, string | undefined> =
   typeof import.meta !== 'undefined' && (import.meta as any).env
@@ -163,13 +167,26 @@ export function handleFirestoreError(
 
 let connectionProbeRetryBound = false;
 let networkLifecycleBound = false;
+let isFirestoreNetworkPaused = false;
+
+export async function pauseFirestoreNetwork(): Promise<void> {
+  if (isFirestoreNetworkPaused) return;
+  isFirestoreNetworkPaused = true;
+  await disableNetwork(db).catch(() => {});
+}
+
+export async function resumeFirestoreNetwork(): Promise<void> {
+  if (!isFirestoreNetworkPaused) return;
+  isFirestoreNetworkPaused = false;
+  await enableNetwork(db).catch(() => {});
+}
 
 function bindNetworkLifecycleHandlers() {
   if (typeof window === 'undefined' || networkLifecycleBound) return;
   networkLifecycleBound = true;
 
   window.addEventListener('offline', () => {
-    void disableNetwork(db).catch(() => {});
+    void pauseFirestoreNetwork();
   });
 
   window.addEventListener('online', () => {
@@ -179,11 +196,11 @@ function bindNetworkLifecycleHandlers() {
         if (auth.currentUser) {
           await auth.currentUser.getIdToken(false);
         }
-        await enableNetwork(db);
+        await resumeFirestoreNetwork();
         await testConnection();
       } catch {
         // Keep Firestore paused until Auth token acquisition succeeds
-        void disableNetwork(db).catch(() => {});
+        await pauseFirestoreNetwork();
       }
     })();
   });
@@ -194,7 +211,7 @@ export async function testConnection(): Promise<boolean> {
   bindNetworkLifecycleHandlers();
   try {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      await disableNetwork(db).catch(() => {});
+      await pauseFirestoreNetwork();
       if (typeof window !== 'undefined' && !connectionProbeRetryBound) {
         connectionProbeRetryBound = true;
         window.addEventListener(
@@ -219,12 +236,12 @@ export async function testConnection(): Promise<boolean> {
         try {
           await auth.currentUser.getIdToken(false);
         } catch {
-          await disableNetwork(db).catch(() => {});
+          await pauseFirestoreNetwork();
           return false;
         }
       }
     }
-    await enableNetwork(db).catch(() => {});
+    await resumeFirestoreNetwork();
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
@@ -234,7 +251,7 @@ export async function testConnection(): Promise<boolean> {
       msg.includes('unavailable') ||
       msg.includes('network-request-failed')
     ) {
-      await disableNetwork(db).catch(() => {});
+      await pauseFirestoreNetwork();
       console.warn('Firebase client is offline or network connectivity is degraded.');
     }
     return false;
@@ -285,5 +302,7 @@ export {
   uploadBytesResumable,
   getDownloadURL,
   deleteObject,
+  isPermissionFirestoreError,
+  isTransientTargetCollisionError,
 };
 export type { FirebaseUser };

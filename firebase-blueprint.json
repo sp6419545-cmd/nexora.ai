@@ -814,6 +814,7 @@
         "length": { "type": "string", "enum": ["short", "standard", "detailed"] },
         "voice": { "type": "string", "enum": ["Kore", "Puck", "Charon", "Fenrir", "Zephyr"] },
         "quality": { "type": "string", "enum": ["480p", "720p", "1080p"] },
+        "aspectRatio": { "type": "string", "enum": ["16:9", "9:16"] },
         "durationSec": { "type": "number" },
         "sceneCount": { "type": "number" },
         "scenes": { "type": "array" },

@@ -102,8 +102,8 @@ import {
   setDoc,
   updateDoc,
   serverTimestamp,
-  enableNetwork,
-  disableNetwork,
+  pauseFirestoreNetwork,
+  resumeFirestoreNetwork,
   FirebaseUser,
 } from '../firebase';
 import {
@@ -1420,19 +1420,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubAdminXpStore();
       unsubAdminXpPurchases();
     };
-  }, [firebaseUser, isAdmin, firestoreReady, authLoading]);
+  }, [firebaseUser?.uid, isAdmin, firestoreReady, authLoading]);
 
   // Subscribe to per-user Flashcard Decks & Coding Studio Projects (Firestore when signed in, localStorage for guest)
   useEffect(() => {
     if (authLoading) return;
-    const activeUid = firebaseUser && firestoreReady ? firebaseUser.uid : 'guest';
+    const activeUid = firebaseUser?.uid && firestoreReady ? firebaseUser.uid : 'guest';
     const unsubDecks = subscribeUserFlashcardDecks(activeUid, setFlashcardDecks);
     const unsubProjects = subscribeUserCodingProjects(activeUid, setCodingProjects);
     return () => {
       unsubDecks();
       unsubProjects();
     };
-  }, [authLoading, firebaseUser, firestoreReady]);
+  }, [authLoading, firebaseUser?.uid, firestoreReady]);
 
   const refreshBankQuestions = async () => {
     const res = await fetchQuestionsFromFirestore();
@@ -2148,7 +2148,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const scheduleTokenRecovery = (fbUser: FirebaseUser) => {
       clearTokenRetry();
-      void disableNetwork(db).catch(() => {});
+      void pauseFirestoreNetwork();
       const attemptRecover = async () => {
         if (isDisposed || !auth.currentUser || auth.currentUser.uid !== fbUser.uid) {
           clearTokenRetry();
@@ -2157,7 +2157,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
           await fbUser.getIdToken(false);
           clearTokenRetry();
-          await enableNetwork(db).catch(() => {});
+          await resumeFirestoreNetwork();
           await hydrateAuthenticatedUser(fbUser);
         } catch {
           if (!isDisposed) {
@@ -2201,7 +2201,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (isDisposed) return;
 
         if (tokenOk) {
-          await enableNetwork(db).catch(() => {});
+          await resumeFirestoreNetwork();
           await hydrateAuthenticatedUser(fbUser);
         } else {
           scheduleTokenRecovery(fbUser);
@@ -2212,7 +2212,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setFirestoreReady(false);
         setServerAdminVerified(false);
         if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-          void enableNetwork(db).catch(() => {});
+          void resumeFirestoreNetwork();
         }
         setUnreadChatCount(0);
         setDirectoryUsers([]);

@@ -24,8 +24,28 @@ jobs:
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: '22.x'
+
+      - name: Verify Node.js and npm environment
+        run: |
+          node -v
+          npm -v
+
+      - name: Install npm dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Typecheck TypeScript sources
+        run: npm run lint
+
+      - name: Build NEXORA AI production web bundle
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://ais-pre-cnen3iqbj4nprju7er3qlt-978898831848.asia-southeast1.run.app' }}
+        run: npm run build
 
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -36,36 +56,39 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install npm dependencies
-        run: npm ci
+      - name: Accept Android SDK licenses and install SDK 35 tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
-      - name: Build NEXORA AI production web bundle
-        env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://ais-pre-cnen3iqbj4nprju7er3qlt-978898831848.asia-southeast1.run.app' }}
-        run: npm run build
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Prepare Android release signing keystore
+      - name: Configure secure release signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          KS_PATH="/tmp/nexora-release.jks"
+          set -euo pipefail
+          KS_PATH="${{ runner.temp }}/nexora-release.jks"
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$KS_PATH"
+            printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KS_PATH"
             PASS_VAL="$KEYSTORE_PASS"
             ALIAS_VAL="$KEY_ALIAS"
             KEY_PASS_VAL="${KEY_PASS:-$KEYSTORE_PASS}"
-            echo "Using repository release keystore secret."
+            echo "Loaded release signing keystore securely from GitHub Secrets."
           else
-            PASS_VAL="nexora-release-pass-2026"
-            ALIAS_VAL="nexora-release"
+            PASS_VAL="$(openssl rand -hex 24)"
             KEY_PASS_VAL="$PASS_VAL"
-            keytool -genkeypair -v \
+            ALIAS_VAL="nexora-release"
+            echo "::add-mask::$PASS_VAL"
+            echo "::add-mask::$KEY_PASS_VAL"
+            keytool -genkeypair -noprompt \
               -keystore "$KS_PATH" \
               -storetype PKCS12 \
               -keyalg RSA \
@@ -75,26 +98,36 @@ jobs:
               -storepass "$PASS_VAL" \
               -keypass "$KEY_PASS_VAL" \
               -dname "CN=NEXORA AI, OU=Mobile, O=NEXORA AI, L=Bengaluru, S=KA, C=IN"
-            echo "WARNING: Using generated CI release keystore. Add ANDROID_KEYSTORE_BASE64 secret to keep the same signing key across future updates." >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Ephemeral CI Release Key Notice"
+              echo "No repository signing secrets were set, so an ephemeral masked release key signed this APK."
+              echo "Add GitHub Secrets (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`) so future APK updates share the exact same certificate."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "NEXORA_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
-          echo "NEXORA_KEYSTORE_PASSWORD=$PASS_VAL" >> "$GITHUB_ENV"
-          echo "NEXORA_KEY_ALIAS=$ALIAS_VAL" >> "$GITHUB_ENV"
-          echo "NEXORA_KEY_PASSWORD=$KEY_PASS_VAL" >> "$GITHUB_ENV"
+          chmod 600 "$KS_PATH"
+          {
+            echo "NEXORA_KEYSTORE_PATH=$KS_PATH"
+            echo "NEXORA_KEYSTORE_PASSWORD=$PASS_VAL"
+            echo "NEXORA_KEY_ALIAS=$ALIAS_VAL"
+            echo "NEXORA_KEY_PASSWORD=$KEY_PASS_VAL"
+          } >> "$GITHUB_ENV"
 
-      - name: Print signing certificate SHA-1 & SHA-256 fingerprints
+      - name: Record public signing certificate SHA fingerprints
         run: |
-          echo "### NEXORA AI APK Signing Fingerprints" >> "$GITHUB_STEP_SUMMARY"
-          keytool -list -v -keystore "$NEXORA_KEYSTORE_PATH" -alias "$NEXORA_KEY_ALIAS" -storepass "$NEXORA_KEYSTORE_PASSWORD" | grep -E "SHA1:|SHA256:" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### NEXORA AI APK Signing Certificate Fingerprints"
+            keytool -list -v -keystore "$NEXORA_KEYSTORE_PATH" -alias "$NEXORA_KEY_ALIAS" -storepass "$NEXORA_KEYSTORE_PASSWORD" | grep -E "SHA1:|SHA256:"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build signed release APK via Gradle
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: Verify APK signature and export NEXORA_AI.apk
+      - name: Verify APK signature and package NEXORA_AI.apk
         run: |
+          set -euo pipefail
           APK_SOURCE="android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SOURCE" ]; then
             echo "Release APK not found at $APK_SOURCE"
@@ -102,13 +135,21 @@ jobs:
           fi
           mkdir -p dist-apk
           cp "$APK_SOURCE" dist-apk/NEXORA_AI.apk
-          APKSIGNER_BIN=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER_BIN=""
+          if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/build-tools" ]; then
+            APKSIGNER_BIN=$(find "$SDK_ROOT/build-tools" -name "apksigner" | sort -V | tail -n 1 || true)
+          fi
           if [ -n "$APKSIGNER_BIN" ]; then
             "$APKSIGNER_BIN" verify --verbose dist-apk/NEXORA_AI.apk
           else
-            jarsigner -verify -verbose -certs dist-apk/NEXORA_AI.apk
+            jarsigner -verify -certs dist-apk/NEXORA_AI.apk
           fi
           ls -lh dist-apk/NEXORA_AI.apk
+
+      - name: Clean temporary keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/nexora-release.jks"
 
       - name: Upload NEXORA_AI.apk build artifact
         uses: actions/upload-artifact@v4
