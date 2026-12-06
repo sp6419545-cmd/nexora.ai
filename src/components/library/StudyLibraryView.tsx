@@ -14,9 +14,17 @@ import {
   Loader2,
   ShieldCheck,
   ZoomIn,
+  Sparkles,
+  Upload,
+  Layers,
+  Trash2,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { AdminNote, AdminPdf } from '../../types';
+import { ingestDocumentFileInChunks } from '../../utils/bookIntelligence';
+import { saveIndexedBook } from '../../utils/indexedDbKnowledge';
+import { AdminNote, AdminPdf, FlashcardDeck, SubjectId } from '../../types';
+import { computeDeckMasteryStats } from '../../utils/flashcardUtils';
+import { FlashcardDeckPlayer } from '../workspace/FlashcardStudioPanel';
 import { CHAPTERS_DATA, SUBJECTS } from '../../data/mockData';
 import { MathRenderer } from '../common/MathRenderer';
 import { ImageZoomViewerModal, ZoomableImageItem } from '../common/ImageZoomViewerModal';
@@ -33,7 +41,7 @@ import {
   normalizeStudentSchoolClass,
 } from '../../utils/classPortalUtils';
 
-type MaterialTypeTab = 'all' | 'images' | 'pdfs' | 'notes';
+type MaterialTypeTab = 'all' | 'flashcards' | 'images' | 'pdfs' | 'notes';
 
 export const StudyLibraryView: React.FC = () => {
   const {
@@ -42,9 +50,16 @@ export const StudyLibraryView: React.FC = () => {
     adminImages,
     adminPdfs,
     adminNotes,
+    flashcardDecks,
+    saveFlashcardDeck,
+    deleteFlashcardDeck,
+    setActiveView,
     activeClass,
     isAuthenticated,
     setIsAuthModalOpen,
+    openAiTutorWithContext,
+    indexedBooks,
+    refreshKnowledgeIndex,
   } = useApp();
 
   const studentClass = normalizeStudentSchoolClass(user.grade, '8');
@@ -69,6 +84,32 @@ export const StudyLibraryView: React.FC = () => {
   const [activePdfError, setActivePdfError] = useState<string | null>(null);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [activeNote, setActiveNote] = useState<AdminNote | null>(null);
+  const [activeFlashcardDeck, setActiveFlashcardDeck] = useState<FlashcardDeck | null>(null);
+  const [indexingBook, setIndexingBook] = useState(false);
+  const [indexNotice, setIndexNotice] = useState<string | null>(null);
+
+  const handleLocalBookIndex = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIndexingBook(true);
+    setIndexNotice(null);
+    try {
+      const { metadata, chunks } = await ingestDocumentFileInChunks(file, {
+        subjectId: selectedSubject === 'all' ? 'general' : (selectedSubject as any),
+        classLevel: studentClass,
+        uploadedByUid: user.uid || user.id || 'local-student',
+        sourceType: 'user_local',
+      });
+      await saveIndexedBook(metadata, chunks);
+      await refreshKnowledgeIndex();
+      setIndexNotice(`Indexed "${metadata.title}" (${chunks.length} chunks) into NEXORA Book Intelligence.`);
+    } catch (err: any) {
+      setIndexNotice(err?.message || 'Could not index document.');
+    } finally {
+      setIndexingBook(false);
+    }
+  };
 
   useEffect(() => {
     setSelectedClass(resolveInitialClassFilter(activeClass));
@@ -187,7 +228,50 @@ export const StudyLibraryView: React.FC = () => {
     [classScopedNotes, filterCriteria]
   );
 
+  const filteredFlashcardDecks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return flashcardDecks.filter((deck) => {
+      const subOk =
+        selectedSubject === 'all' ||
+        normalizeSubjectId(deck.subjectId as any) === normalizeSubjectId(selectedSubject);
+      const chapOk =
+        selectedChapter === 'all' ||
+        (deck.chapterTitle && deck.chapterTitle === selectedChapter) ||
+        deck.sourceLabel === selectedChapter;
+      const qOk =
+        !q ||
+        deck.title.toLowerCase().includes(q) ||
+        deck.sourceLabel.toLowerCase().includes(q) ||
+        deck.cards.some(
+          (c) => c.front.toLowerCase().includes(q) || c.back.toLowerCase().includes(q)
+        );
+      return subOk && chapOk && qOk;
+    });
+  }, [flashcardDecks, selectedSubject, selectedChapter, searchQuery]);
+
+  const handleExportDeckText = (deck: FlashcardDeck) => {
+    const lines = [
+      `NEXORA STUDY FLASHCARDS — ${deck.title}`,
+      `Subject: ${formatSubjectLabel(deck.subjectId as SubjectId)} | Source: ${deck.sourceLabel}`,
+      `Generated: ${deck.generatorMode.toUpperCase()}`,
+      '',
+      ...deck.cards.map(
+        (c, i) => `Card ${i + 1} [${c.mastery.toUpperCase()}]\nQ: ${c.front}\nA: ${c.back}\n`
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${deck.title.replace(/[^a-z0-9]+/gi, '_').toLowerCase()}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const visibleCount =
+    (materialTab === 'all' || materialTab === 'flashcards' ? filteredFlashcardDecks.length : 0) +
     (materialTab === 'all' || materialTab === 'images' ? filteredImages.length : 0) +
     (materialTab === 'all' || materialTab === 'pdfs' ? filteredPdfs.length : 0) +
     (materialTab === 'all' || materialTab === 'notes' ? filteredNotes.length : 0);
@@ -225,7 +309,11 @@ export const StudyLibraryView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
             {(
               [
-                { id: 'all', label: `All (${filteredImages.length + filteredPdfs.length + filteredNotes.length})` },
+                {
+                  id: 'all',
+                  label: `All (${filteredFlashcardDecks.length + filteredImages.length + filteredPdfs.length + filteredNotes.length})`,
+                },
+                { id: 'flashcards', label: `My Flashcards (${filteredFlashcardDecks.length})` },
                 { id: 'images', label: `Images (${filteredImages.length})` },
                 { id: 'pdfs', label: `PDFs (${filteredPdfs.length})` },
                 { id: 'notes', label: `Notes (${filteredNotes.length})` },
@@ -234,6 +322,7 @@ export const StudyLibraryView: React.FC = () => {
               <button
                 key={tab.id}
                 type="button"
+                data-testid={`library-tab-${tab.id}`}
                 onClick={() => setMaterialTab(tab.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   materialTab === tab.id
@@ -246,11 +335,30 @@ export const StudyLibraryView: React.FC = () => {
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-            <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-            <span>{visibleCount} Items Shown</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-bold cursor-pointer hover:bg-indigo-100 transition-colors">
+              <Upload className="w-3.5 h-3.5" />
+              <span>{indexingBook ? 'Indexing Book...' : `Index Book for AI (${indexedBooks.length})`}</span>
+              <input
+                type="file"
+                accept=".pdf,.txt,.md,.csv"
+                disabled={indexingBook}
+                onChange={handleLocalBookIndex}
+                className="hidden"
+              />
+            </label>
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span>{visibleCount} Items Shown</span>
+            </div>
           </div>
         </div>
+
+        {indexNotice && (
+          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+            {indexNotice}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           <div className="relative">
@@ -325,8 +433,118 @@ export const StudyLibraryView: React.FC = () => {
         </div>
       </div>
 
-      {/* 3. Sign-in Notice or Filtered Materials Grid */}
-      {!isAuthenticated ? (
+      {/* 3. Personal Saved Flashcards Section (Visible in My Flashcards or All tab for every user) */}
+      {(materialTab === 'flashcards' || (materialTab === 'all' && filteredFlashcardDecks.length > 0)) && (
+        <section className="space-y-3" data-testid="library-flashcards-section">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-violet-600" />
+              <span>Personal Flashcard Decks ({filteredFlashcardDecks.length})</span>
+            </h2>
+            <button
+              type="button"
+              onClick={() => setActiveView('workspace')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Create New Deck</span>
+            </button>
+          </div>
+
+          {filteredFlashcardDecks.length === 0 ? (
+            <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-2">
+              <Layers className="w-7 h-7 text-violet-500 mx-auto" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                No saved flashcard decks yet
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Open AI Study Workspace, pick a chapter or upload your notes, and click "Save to Personal Study Library" to study them anytime here.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveView('workspace')}
+                className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Go to AI Flashcards Studio</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {filteredFlashcardDecks.map((deck) => {
+                const stats = computeDeckMasteryStats(deck);
+                return (
+                  <article
+                    key={deck.id}
+                    data-testid={`library-deck-card-${deck.id}`}
+                    className="flex flex-col justify-between p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-violet-400 shadow-xs space-y-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[10px] font-bold">
+                        <span className="text-violet-600 dark:text-violet-400 uppercase">
+                          {formatClassTrackLabel(deck.classLevel)} • {formatSubjectLabel(deck.subjectId as SubjectId)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase">
+                          {deck.cards.length} Cards
+                        </span>
+                      </div>
+                      <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 line-clamp-2">
+                        {deck.title}
+                      </h3>
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                        Source: {deck.sourceLabel}
+                      </p>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                          <span>Mastery</span>
+                          <span className="tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
+                            {stats.mastered}/{stats.total} ({stats.masteryPercent}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500"
+                            style={{ width: `${stats.masteryPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveFlashcardDeck(deck)}
+                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Study Cards
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportDeckText(deck)}
+                        aria-label="Export flashcard deck"
+                        className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteFlashcardDeck(deck.id)}
+                        aria-label="Delete flashcard deck"
+                        className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-600 dark:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 4. Sign-in Notice or Filtered Admin Materials Grid */}
+      {materialTab !== 'flashcards' && !isAuthenticated ? (
         <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -345,7 +563,7 @@ export const StudyLibraryView: React.FC = () => {
             <span>Sign in with Google</span>
           </button>
         </div>
-      ) : visibleCount === 0 ? (
+      ) : materialTab !== 'flashcards' && filteredImages.length + filteredPdfs.length + filteredNotes.length === 0 && filteredFlashcardDecks.length === 0 ? (
         <div className="p-10 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-2">
           <FolderOpen className="w-8 h-8 text-slate-400 mx-auto" />
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -355,7 +573,7 @@ export const StudyLibraryView: React.FC = () => {
             Only content explicitly assigned to this Class, Subject, and Chapter by the Administrator appears here.
           </p>
         </div>
-      ) : (
+      ) : materialTab !== 'flashcards' ? (
         <div className="space-y-8">
           {/* Images & Diagrams */}
           {(materialTab === 'all' || materialTab === 'images') && filteredImages.length > 0 && (
@@ -490,23 +708,40 @@ export const StudyLibraryView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setActivePdf(pdf)}
-                          className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                          className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5" />
-                          <span>Open PDF</span>
+                          <span>Open</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openAiTutorWithContext({
+                              module: 'book_intelligence',
+                              subjectId: pdf.subjectId,
+                              chapterTitle: pdf.chapter || pdf.title,
+                              classLevel: pdf.classLevel,
+                              prompt: `Summarize and explain key concepts from "${pdf.title}" (${pdf.chapter || 'Study PDF'}).`,
+                              autoSend: true,
+                            })
+                          }
+                          className="flex items-center justify-center gap-1 py-2.5 px-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Ask AI</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDownloadCloudPdf(pdf)}
                           disabled={isDownloading}
-                          className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                          className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
                         >
                           {isDownloading ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
                             <Download className="w-3.5 h-3.5" />
                           )}
-                          <span>{isDownloading ? 'Downloading...' : 'Download PDF'}</span>
+                          <span>{isDownloading ? 'Wait...' : 'PDF'}</span>
                         </button>
                       </div>
                     </article>
@@ -553,16 +788,32 @@ export const StudyLibraryView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setActiveNote(note)}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-bold cursor-pointer"
                       >
-                        <Eye className="w-3.5 h-3.5" /> Read Note
+                        <Eye className="w-3.5 h-3.5" /> Read
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openAiTutorWithContext({
+                            module: 'ai_tutor',
+                            subjectId: note.subjectId,
+                            chapterTitle: note.chapter || note.title,
+                            classLevel: note.classLevel,
+                            prompt: `Explain the key concepts in "${note.title}" (${note.chapter}):\n\n${note.content.slice(0, 600)}`,
+                            autoSend: true,
+                          })
+                        }
+                        className="flex items-center justify-center gap-1 py-2 px-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" /> Ask AI
                       </button>
                       <button
                         type="button"
                         onClick={() => downloadNoteAsText(note)}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
                       >
-                        <Download className="w-3.5 h-3.5" /> Download
+                        <Download className="w-3.5 h-3.5" /> Save
                       </button>
                     </div>
                   </article>
@@ -571,7 +822,7 @@ export const StudyLibraryView: React.FC = () => {
             </section>
           )}
         </div>
-      )}
+      ) : null}
 
       {/* 4. Zoomable Image Viewer Modal */}
       <ImageZoomViewerModal image={zoomImage} onClose={() => setZoomImage(null)} />
@@ -727,6 +978,41 @@ export const StudyLibraryView: React.FC = () => {
                 <MathRenderer content={activeNote.content} />
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 7. Flashcard Study Modal */}
+      {activeFlashcardDeck && (
+        <div
+          onClick={() => setActiveFlashcardDeck(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-violet-600 dark:text-violet-400">
+                Personal Study Library • Active Recall Session
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveFlashcardDeck(null)}
+                aria-label="Close flashcard study session"
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <FlashcardDeckPlayer
+              deck={activeFlashcardDeck}
+              onUpdateDeck={(updated) => {
+                setActiveFlashcardDeck(updated);
+                void saveFlashcardDeck(updated);
+              }}
+            />
           </div>
         </div>
       )}

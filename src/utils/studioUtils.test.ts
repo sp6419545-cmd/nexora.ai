@@ -12,6 +12,10 @@ import {
   inferDiagramTypeFromText,
   stripUndefinedDeep,
   sanitizeStudioVideoForFirestore,
+  buildVideoRecordingProfiles,
+  clampVideoRenderProgress,
+  findActiveVideoSegmentIndex,
+  resolveStudioCanvasDimensions,
 } from './studioUtils';
 
 test('sanitizeGeneratedSvg removes scripts, event handlers, and keeps valid SVG viewBox', () => {
@@ -129,4 +133,71 @@ test('sanitizeStudioVideoForFirestore strips nested undefined values and satisfi
   assert.equal(sanitized.language, 'hinglish');
   assert.equal(stripUndefinedDeep({ a: 1, b: undefined, c: [{ x: undefined, y: 2 }] }).c[0].y, 2);
 });
+
+test('buildVideoRecordingProfiles avoids audio tracks when no narration audio exists and provides video-only fallback when audio exists', () => {
+  const silentProfiles = buildVideoRecordingProfiles({
+    hasAudio: false,
+    presetBitrate: 1_900_000,
+    isTypeSupported: (mime) => mime.includes('webm'),
+  });
+  assert.ok(silentProfiles.length >= 3);
+  assert.equal(silentProfiles.every((p) => p.includeAudio === false), true);
+  assert.equal(silentProfiles[0].mimeType, 'video/webm;codecs=vp8');
+
+  const voicedProfiles = buildVideoRecordingProfiles({
+    hasAudio: true,
+    presetBitrate: 1_900_000,
+    isTypeSupported: (mime) => mime.includes('webm') || mime === 'video/mp4',
+  });
+  assert.equal(voicedProfiles[0].includeAudio, true);
+  assert.equal(voicedProfiles[0].mimeType, 'video/webm;codecs=vp8,opus');
+  assert.equal(voicedProfiles.some((p) => p.includeAudio === false), true);
+  assert.equal(voicedProfiles[voicedProfiles.length - 1].mimeType, '');
+});
+
+test('clampVideoRenderProgress and findActiveVideoSegmentIndex stay bounded', () => {
+  assert.equal(clampVideoRenderProgress(-1, 10), 0);
+  assert.equal(clampVideoRenderProgress(5, 10), 50);
+  assert.equal(clampVideoRenderProgress(20, 10), 99);
+
+  const segments = [
+    { startSec: 0, durationSec: 5 },
+    { startSec: 5, durationSec: 6 },
+    { startSec: 11, durationSec: 4 },
+  ];
+  assert.equal(findActiveVideoSegmentIndex(segments, 0), 0);
+  assert.equal(findActiveVideoSegmentIndex(segments, 4.9), 0);
+  assert.equal(findActiveVideoSegmentIndex(segments, 5), 1);
+  assert.equal(findActiveVideoSegmentIndex(segments, 13.5), 2);
+  assert.equal(findActiveVideoSegmentIndex(segments, 99), 2);
+});
+
+test('resolveStudioCanvasDimensions swaps width and height cleanly for 16:9 vs 9:16', () => {
+  const portrait = resolveStudioCanvasDimensions('720p', '9:16');
+  assert.equal(portrait.width, 540);
+  assert.equal(portrait.height, 960);
+
+  const landscape = resolveStudioCanvasDimensions('720p', '16:9');
+  assert.equal(landscape.width, 960);
+  assert.equal(landscape.height, 540);
+
+  const sanitizedLandscape = sanitizeStudioVideoForFirestore('u1', {
+    id: 'vid_169',
+    userId: 'u1',
+    topic: 'Optics Wave',
+    title: 'Optics Wave',
+    summary: 'Wave optics',
+    language: 'en',
+    length: 'short',
+    voice: 'Kore',
+    aspectRatio: '16:9',
+    durationSec: 5,
+    sceneCount: 1,
+    scenes: [],
+    createdAt: '2026-12-03T00:00:00.000Z',
+    createdAtMs: 1,
+  });
+  assert.equal(sanitizedLandscape.aspectRatio, '16:9');
+});
+
 

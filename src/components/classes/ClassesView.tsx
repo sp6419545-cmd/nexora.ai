@@ -374,10 +374,15 @@ export const ClassesView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => {
-              setSelectedSubjectId(currentSubjectId);
-              setActiveView('chatbot');
-            }}
+            onClick={() =>
+              openAiTutorWithContext({
+                module: 'ai_tutor',
+                subjectId: currentSubjectId,
+                classLevel: schoolClass,
+                prompt: `Summarize the most important concepts, formulas, and exam points for Class ${schoolClass} ICSE ${currentSubject.name}.`,
+                autoSend: false,
+              })
+            }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-xs cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />

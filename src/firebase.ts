@@ -3,6 +3,12 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  updateProfile,
   signOut as firebaseSignOut,
   onAuthStateChanged,
   User as FirebaseUser,
@@ -30,6 +36,8 @@ import {
   serverTimestamp,
   getDocFromServer,
   enableNetwork,
+  disableNetwork,
+  setLogLevel,
   arrayUnion,
   increment,
   deleteField,
@@ -84,6 +92,11 @@ try {
   db = resolvedFirebaseConfig.firestoreDatabaseId
     ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
     : getFirestore(app);
+}
+try {
+  setLogLevel('silent');
+} catch {
+  // Ignore if unsupported
 }
 export { db };
 export const auth = getAuth(app);
@@ -149,22 +162,46 @@ export function handleFirestoreError(
 }
 
 let connectionProbeRetryBound = false;
+let networkLifecycleBound = false;
+
+function bindNetworkLifecycleHandlers() {
+  if (typeof window === 'undefined' || networkLifecycleBound) return;
+  networkLifecycleBound = true;
+
+  window.addEventListener('offline', () => {
+    void disableNetwork(db).catch(() => {});
+  });
+
+  window.addEventListener('online', () => {
+    void (async () => {
+      try {
+        await auth.authStateReady();
+        if (auth.currentUser) {
+          await auth.currentUser.getIdToken(false);
+        }
+        await enableNetwork(db);
+        await testConnection();
+      } catch {
+        // Keep Firestore paused until Auth token acquisition succeeds
+        void disableNetwork(db).catch(() => {});
+      }
+    })();
+  });
+}
 
 // Validate Firestore connectivity once Auth state is initialized
 export async function testConnection(): Promise<boolean> {
+  bindNetworkLifecycleHandlers();
   try {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      await disableNetwork(db).catch(() => {});
       if (typeof window !== 'undefined' && !connectionProbeRetryBound) {
         connectionProbeRetryBound = true;
         window.addEventListener(
           'online',
           () => {
             connectionProbeRetryBound = false;
-            void enableNetwork(db)
-              .catch(() => {})
-              .finally(() => {
-                void testConnection();
-              });
+            void testConnection();
           },
           { once: true }
         );
@@ -182,15 +219,22 @@ export async function testConnection(): Promise<boolean> {
         try {
           await auth.currentUser.getIdToken(false);
         } catch {
+          await disableNetwork(db).catch(() => {});
           return false;
         }
       }
     }
+    await enableNetwork(db).catch(() => {});
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
     const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-    if (msg.includes('the client is offline') || msg.includes('unavailable')) {
+    if (
+      msg.includes('the client is offline') ||
+      msg.includes('unavailable') ||
+      msg.includes('network-request-failed')
+    ) {
+      await disableNetwork(db).catch(() => {});
       console.warn('Firebase client is offline or network connectivity is degraded.');
     }
     return false;
@@ -207,6 +251,12 @@ if (typeof window !== 'undefined') {
 export {
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  updateProfile,
   firebaseSignOut,
   onAuthStateChanged,
   doc,
@@ -225,6 +275,8 @@ export {
   writeBatch,
   runTransaction,
   serverTimestamp,
+  enableNetwork,
+  disableNetwork,
   arrayUnion,
   increment,
   deleteField,

@@ -1,4 +1,4 @@
-export type ChatAcademicLevel = '8' | '9' | '10' | 'jee_foundation' | 'jee_prep';
+export type ChatAcademicLevel = '6' | '7' | '8' | '9' | '10' | '11' | '12' | 'jee_foundation' | 'jee_prep';
 
 export type QuestionStyle =
   | 'trivial_direct'
@@ -17,40 +17,60 @@ export interface ChatPromptInput {
 
 export function normalizeAcademicLevel(raw?: string): ChatAcademicLevel {
   const val = (raw || '').trim().toLowerCase();
+  if (val === '6' || val === 'class 6' || val === 'class_6') return '6';
+  if (val === '7' || val === 'class 7' || val === 'class_7') return '7';
   if (val === '8' || val === 'class 8' || val === 'class_8') return '8';
   if (val === '9' || val === 'class 9' || val === 'class_9') return '9';
   if (val === '10' || val === 'class 10' || val === 'class_10') return '10';
+  if (val === '11' || val === 'class 11' || val === 'class_11') return '11';
+  if (val === '12' || val === 'class 12' || val === 'class_12') return '12';
   if (val === 'jee_foundation' || val === 'jee foundation') return 'jee_foundation';
-  if (val === 'jee_prep' || val === 'jee preparation' || val === '11' || val === '12') {
+  if (val === 'jee_prep' || val === 'jee preparation') {
     return 'jee_prep';
   }
-  return '10';
+  return '8';
 }
 
 export function describeAcademicLevel(level: ChatAcademicLevel): string {
   switch (level) {
+    case '6':
+      return 'Class 6 (Foundation school curriculum — simple clear explanations)';
+    case '7':
+      return 'Class 7 (Foundation school curriculum — intuitive middle-school concepts)';
     case '8':
-      return 'Class 8 (ICSE curriculum strictly — simple foundational middle-school depth, zero higher-grade calculus or JEE formulas)';
+      return 'Class 8 (Middle school ICSE/CBSE/Foundation curriculum — simple clear depth)';
     case '9':
-      return 'Class 9 (ICSE curriculum strictly — introductory secondary concepts, zero Class 11–12 or JEE-only derivations)';
+      return 'Class 9 (Secondary curriculum — clear introductory concepts and solved examples)';
     case '10':
-      return 'Class 10 (ICSE Board curriculum strictly — board-level clarity and solved examples, zero Class 11–12 calculus unless asked)';
+      return 'Class 10 (Board curriculum — board-level clarity and solved examples)';
+    case '11':
+      return 'Class 11 (Senior Secondary / Competitive foundation & derivations)';
+    case '12':
+      return 'Class 12 (Senior Secondary Board / JEE & NEET readiness)';
     case 'jee_foundation':
-      return 'JEE Foundation (Class 8–10 Olympiad & analytical concept-building without university/advanced calculus overkill)';
+      return 'JEE Foundation (Class 8–10 Olympiad & analytical concept-building)';
     case 'jee_prep':
-      return 'JEE Preparation (JEE Main & JEE Advanced depth — full vector/calculus derivations, shortcuts, and exam traps when solving JEE problems)';
+      return 'JEE Preparation (JEE Main & JEE Advanced depth)';
   }
 }
 
 export function formatAcademicLevelLabel(raw?: string): string {
   const level = normalizeAcademicLevel(raw);
   switch (level) {
+    case '6':
+      return 'Class 6';
+    case '7':
+      return 'Class 7';
     case '8':
-      return 'Class 8 (ICSE)';
+      return 'Class 8';
     case '9':
-      return 'Class 9 (ICSE)';
+      return 'Class 9';
     case '10':
-      return 'Class 10 (ICSE)';
+      return 'Class 10';
+    case '11':
+      return 'Class 11';
+    case '12':
+      return 'Class 12';
     case 'jee_foundation':
       return 'JEE Foundation';
     case 'jee_prep':

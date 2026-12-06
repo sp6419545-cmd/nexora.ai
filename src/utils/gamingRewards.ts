@@ -1,4 +1,13 @@
-export type GamingRewardGame = 'racing' | 'carrom' | 'runner' | 'football';
+export type GamingRewardGame =
+  | 'racing'
+  | 'carrom'
+  | 'runner'
+  | 'football'
+  | 'tictactoe'
+  | 'snakeladder'
+  | 'puzzle'
+  | 'memory'
+  | 'math_challenge';
 
 export interface RacingRewardInput {
   game: 'racing';
@@ -61,11 +70,22 @@ export interface FootballRewardInput {
   durationSec: number;
 }
 
+export interface ArcadeBoardRewardInput {
+  game: 'tictactoe' | 'snakeladder' | 'puzzle' | 'memory' | 'math_challenge';
+  mode?: string;
+  difficulty?: string;
+  won: boolean;
+  draw?: boolean;
+  score: number;
+  durationSec: number;
+}
+
 export type GameRewardClaimPayload =
   | RacingRewardInput
   | CarromRewardInput
   | RunnerRewardInput
-  | FootballRewardInput;
+  | FootballRewardInput
+  | ArcadeBoardRewardInput;
 
 export interface ComputedGameReward {
   game: GamingRewardGame;
@@ -166,6 +186,41 @@ export const GAMING_ACHIEVEMENTS: GamingAchievementDef[] = [
     title: 'Expert Tactician',
     description: 'Defeat Expert difficulty Bots in 3D Mini Football.',
     icon: 'shield',
+  },
+  {
+    id: 'ttt_strategist',
+    game: 'tictactoe',
+    title: 'Grid Strategist',
+    description: 'Win or draw against Minimax AI in Tic-Tac-Toe.',
+    icon: 'target',
+  },
+  {
+    id: 'snakeladder_climber',
+    game: 'snakeladder',
+    title: 'Square 100 Victor',
+    description: 'Reach square 100 first in Snake & Ladder.',
+    icon: 'trophy',
+  },
+  {
+    id: 'puzzle_solver',
+    game: 'puzzle',
+    title: 'Tile Tactician',
+    description: 'Solve a Sliding Tile Puzzle cleanly.',
+    icon: 'award',
+  },
+  {
+    id: 'memory_master',
+    game: 'memory',
+    title: 'Photographic Recall',
+    description: 'Match all STEM formula pairs in Memory Challenge.',
+    icon: 'zap',
+  },
+  {
+    id: 'math_sprinter',
+    game: 'math_challenge',
+    title: 'Mental Math Ace',
+    description: 'Score 50+ points in timed Math Challenge.',
+    icon: 'crown',
   },
 ];
 
@@ -337,44 +392,71 @@ export function computeServerSideGameReward(
     };
   }
 
-  // Endless Runner
-  const dist = Math.max(0, Math.min(50000, Math.round(Number(payload.distanceMeters) || 0)));
-  const pickups = Math.max(0, Math.min(300, Math.round(Number(payload.coinsCollected) || 0)));
-  const combo = Math.max(0, Math.min(100, Math.round(Number(payload.maxCombo) || 0)));
+  if (payload.game === 'runner') {
+    // Endless Runner
+    const dist = Math.max(0, Math.min(50000, Math.round(Number(payload.distanceMeters) || 0)));
+    const pickups = Math.max(0, Math.min(300, Math.round(Number(payload.coinsCollected) || 0)));
+    const combo = Math.max(0, Math.min(100, Math.round(Number(payload.maxCombo) || 0)));
 
-  if (dist < 40 || safeDuration < 4) {
+    if (dist < 40 || safeDuration < 4) {
+      return {
+        game: 'runner',
+        xpEarned: 6,
+        coinsEarned: 4,
+        description: 'Endless Runner sprint',
+        eventIdPrefix: 'runner',
+      };
+    }
+
+    const distXp = Math.min(42, Math.floor(dist / 35));
+    const bonusXp =
+      (payload.completedChallenge ? 24 : 0) +
+      (payload.beatBot ? 20 : 0) +
+      Math.min(12, Math.floor(combo / 3));
+    const xpEarned = Math.max(8, Math.min(90, 10 + distXp + bonusXp));
+
+    const coinsEarned = Math.max(
+      6,
+      Math.min(
+        140,
+        Math.min(80, pickups) +
+          Math.min(25, Math.floor(dist / 60)) +
+          (payload.completedChallenge ? 20 : 0) +
+          (payload.beatBot ? 20 : 0)
+      )
+    );
+
     return {
       game: 'runner',
-      xpEarned: 6,
-      coinsEarned: 4,
-      description: 'Endless Runner sprint',
+      xpEarned,
+      coinsEarned,
+      description: `Endless Runner (${dist}m • ${pickups} coins)`,
       eventIdPrefix: 'runner',
     };
   }
 
-  const distXp = Math.min(42, Math.floor(dist / 35));
-  const bonusXp =
-    (payload.completedChallenge ? 24 : 0) +
-    (payload.beatBot ? 20 : 0) +
-    Math.min(12, Math.floor(combo / 3));
-  const xpEarned = Math.max(8, Math.min(90, 10 + distXp + bonusXp));
-
+  // Arcade Board & Brain Games (tictactoe, snakeladder, puzzle, memory, math_challenge)
+  const score = Math.max(0, Math.min(2000, Math.round(Number(payload.score) || 0)));
+  const diffBonus = payload.difficulty === 'hard' || payload.difficulty === 'jee_sprint' ? 12 : 4;
+  const resultXp = payload.won ? 28 : payload.draw ? 16 : 8;
+  const scoreXp = Math.min(20, Math.floor(score / 15));
+  const xpEarned = Math.max(8, Math.min(75, resultXp + diffBonus + scoreXp));
   const coinsEarned = Math.max(
-    6,
-    Math.min(
-      140,
-      Math.min(80, pickups) +
-        Math.min(25, Math.floor(dist / 60)) +
-        (payload.completedChallenge ? 20 : 0) +
-        (payload.beatBot ? 20 : 0)
-    )
+    8,
+    Math.min(95, (payload.won ? 36 : payload.draw ? 20 : 10) + diffBonus + Math.min(25, Math.floor(score / 10)))
   );
-
+  const labelMap: Record<string, string> = {
+    tictactoe: 'Tic-Tac-Toe',
+    snakeladder: 'Snake & Ladder',
+    puzzle: 'Sliding Tile Puzzle',
+    memory: 'Memory Challenge',
+    math_challenge: 'Math Challenge',
+  };
   return {
-    game: 'runner',
+    game: payload.game,
     xpEarned,
     coinsEarned,
-    description: `Endless Runner (${dist}m • ${pickups} coins)`,
-    eventIdPrefix: 'runner',
+    description: `${labelMap[payload.game]}${payload.won ? ' • Victory' : payload.draw ? ' • Draw' : ''}`,
+    eventIdPrefix: payload.game,
   };
 }

@@ -89,8 +89,21 @@ export async function verifyAdminSessionWithBackend(
     };
   }
 
+  let idToken = '';
   try {
-    const idToken = await fbUser.getIdToken();
+    idToken = await fbUser.getIdToken(false);
+  } catch (tokenErr) {
+    console.warn('Admin verification deferred until Firebase auth token is reachable:', tokenErr);
+    return {
+      isAdmin: false,
+      isSuperAdmin: false,
+      uid: fbUser.uid,
+      email: fbUser.email,
+      emailVerified: Boolean(fbUser.emailVerified),
+    };
+  }
+
+  try {
     const res = await fetch('/api/admin/verify', {
       method: 'POST',
       headers: {

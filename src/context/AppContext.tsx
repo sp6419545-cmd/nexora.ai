@@ -26,7 +26,39 @@ import {
   XpTransactionRecord,
   AiToolItem,
   Question,
+  KnowledgeBookMetadata,
+  KnowledgeBookChunk,
+  LearningMemoryState,
+  NexoraModuleId,
+  FlashcardDeck,
+  CodingProject,
 } from '../types';
+import {
+  subscribeUserFlashcardDecks,
+  saveFlashcardDeckToStore,
+  deleteFlashcardDeckFromStore,
+  loadLocalFlashcardDecks,
+} from '../services/flashcardService';
+import {
+  subscribeUserCodingProjects,
+  saveCodingProjectToStore,
+  deleteCodingProjectFromStore,
+  loadLocalCodingProjects,
+} from '../services/codingProjectService';
+import {
+  deleteIndexedBook as deleteIndexedBookFromIdb,
+  loadAllIndexedBooksAndChunks,
+} from '../utils/indexedDbKnowledge';
+import {
+  EMPTY_LEARNING_MEMORY,
+  fetchLearningMemoryFromFirestore,
+  fetchPublishedKnowledgeBooks,
+  loadLocalLearningMemory,
+  persistLearningMemoryToFirestore,
+  publishKnowledgeBookAsAdmin,
+  deleteKnowledgeBookAsAdmin,
+  saveLocalLearningMemory,
+} from '../services/learningMemoryService';
 import { CURATED_QUESTION_BANK } from '../data/questionBank';
 import {
   fetchQuestionsFromFirestore,
@@ -57,6 +89,12 @@ import {
   db,
   googleProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  updateProfile,
   firebaseSignOut,
   onAuthStateChanged,
   doc,
@@ -64,8 +102,16 @@ import {
   setDoc,
   updateDoc,
   serverTimestamp,
+  enableNetwork,
+  disableNetwork,
   FirebaseUser,
 } from '../firebase';
+import {
+  mapFirebaseAuthErrorMessage,
+  validateEmailAddress,
+  validateEmailRegistrationInput,
+  validatePasswordStrength,
+} from '../utils/authValidation';
 import {
   subscribePublishedNotices,
   subscribeAllNoticesForAdmin,
@@ -181,6 +227,17 @@ import {
   writeCachedThemeStudio,
 } from '../utils/themeStudioUtils';
 import type { ThemeStudioConfig } from '../types';
+import {
+  clearWorkspaceAccessToken,
+  syncWorkspaceTokenWithFirebaseUser,
+} from '../services/googleSlidesService';
+import { resolveShortcutViewFromSearch } from '../utils/pwaManifestConfig';
+
+export interface PendingSlidesDraft {
+  title: string;
+  sourceText: string;
+  subjectId?: string;
+}
 
 export type ProfileHubTab = 'overview' | 'achievements' | 'store' | 'purchases' | 'inventory';
 
@@ -208,6 +265,8 @@ export type MainView =
   | 'analytics'
   | 'leaderboard'
   | 'aitools'
+  | 'coding'
+  | 'googleslides'
   | 'settings'
   | 'admin';
 
@@ -227,9 +286,16 @@ export interface XpToastNotification {
 export interface PendingTutorContext {
   id: string;
   prompt: string;
+  module?: NexoraModuleId;
   subjectId?: SubjectId;
   chapterTitle?: string;
   classLevel?: string;
+  questionText?: string;
+  options?: string[];
+  selectedAnswer?: string;
+  correctAnswer?: string;
+  difficulty?: string;
+  examType?: string;
   autoSend?: boolean;
 }
 
@@ -247,6 +313,35 @@ interface AppContextType {
   pendingTutorContext: PendingTutorContext | null;
   setPendingTutorContext: (ctx: PendingTutorContext | null) => void;
   openAiTutorWithContext: (ctx: Omit<PendingTutorContext, 'id'>) => void;
+  pendingSlidesDraft: PendingSlidesDraft | null;
+  setPendingSlidesDraft: (draft: PendingSlidesDraft | null) => void;
+  indexedBooks: KnowledgeBookMetadata[];
+  indexedBookChunks: KnowledgeBookChunk[];
+  loadingKnowledgeIndex: boolean;
+  refreshKnowledgeIndex: () => Promise<void>;
+  deleteUserIndexedBook: (bookId: string) => Promise<void>;
+  adminPublishKnowledgeBook: (
+    metadata: KnowledgeBookMetadata,
+    chunks: KnowledgeBookChunk[]
+  ) => Promise<void>;
+  adminDeleteKnowledgeBook: (bookId: string) => Promise<void>;
+  learningMemory: LearningMemoryState;
+  recordTopicVisit: (subjectId: string, chapterTitle?: string) => void;
+  toggleBookmarkQuestion: (entry: {
+    id: string;
+    questionText: string;
+    subjectId: string;
+    chapterTitle?: string;
+    answerSummary?: string;
+  }) => void;
+  recordBookAccess: (bookId: string, bookTitle: string, lastPage?: number | null) => void;
+  recordPracticeHistory: (entry: {
+    subjectId: string;
+    chapterTitle?: string;
+    score: number;
+    total: number;
+    moduleId: NexoraModuleId;
+  }) => void;
   themePreference: ThemePreference;
   themeStudio: ThemeStudioConfig;
   previewThemeStudio: ThemeStudioConfig | null;
@@ -524,11 +619,21 @@ interface AppContextType {
   deleteAdminStoreItem: (itemId: string) => Promise<void>;
   seedDefaultStoreItems: () => Promise<number>;
 
+  // Personal Study Library Flashcard Decks & Coding Studio Projects
+  flashcardDecks: FlashcardDeck[];
+  saveFlashcardDeck: (deck: FlashcardDeck) => Promise<FlashcardDeck>;
+  deleteFlashcardDeck: (deckId: string) => Promise<void>;
+  codingProjects: CodingProject[];
+  saveCodingProject: (project: CodingProject) => Promise<CodingProject>;
+  deleteCodingProject: (projectId: string) => Promise<void>;
+
   // Authentication & Firebase
   firebaseUser: FirebaseUser | null;
   authLoading: boolean;
   authError: string | null;
   setAuthError: (err: string | null) => void;
+  authSuccessNotice: string | null;
+  setAuthSuccessNotice: (msg: string | null) => void;
   isAuthenticated: boolean;
   isAdmin: boolean;
   needsRegistration: boolean;
@@ -539,6 +644,18 @@ interface AppContextType {
     preferredGrade?: string,
     preferredCurriculum?: 'ICSE'
   ) => Promise<boolean>;
+  registerWithEmailPassword: (payload: {
+    name: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    grade?: string;
+  }) => Promise<boolean>;
+  signInWithEmailPassword: (payload: {
+    email: string;
+    password: string;
+  }) => Promise<boolean>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   signOutUser: () => Promise<void>;
   updateProfileSettings: (updates: {
     name: string;
@@ -603,6 +720,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authSuccessNotice, setAuthSuccessNotice] = useState<string | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     return localStorage.getItem('nexora_authenticated') === 'true';
   });
@@ -614,7 +732,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   });
 
-  const [activeView, setActiveViewRaw] = useState<MainView>('dashboard');
+  const [activeView, setActiveViewRaw] = useState<MainView>(() => {
+    if (typeof window !== 'undefined') {
+      const shortcutView = resolveShortcutViewFromSearch(window.location.search);
+      if (shortcutView) return shortcutView as MainView;
+    }
+    return 'dashboard';
+  });
   const [profileHubTab, setProfileHubTab] = useState<ProfileHubTab>('overview');
   const [adminAccessDeniedNotice, setAdminAccessDeniedNotice] = useState<string | null>(null);
   const [activeClass, setActiveClassRaw] = useState<string>(() => {
@@ -629,6 +753,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSelectedSubjectIdState(sub ? normalizeSubjectId(sub) : null);
   };
   const [pendingTutorContext, setPendingTutorContext] = useState<PendingTutorContext | null>(null);
+  const [pendingSlidesDraft, setPendingSlidesDraft] = useState<PendingSlidesDraft | null>(null);
   const openAiTutorWithContext = (ctx: Omit<PendingTutorContext, 'id'>) => {
     if (ctx.subjectId) {
       setSelectedSubjectIdState(normalizeSubjectId(ctx.subjectId));
@@ -640,11 +765,194 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveViewRaw('chatbot');
   };
 
+  // Shared Knowledge Index (IndexedDB user books + Firestore admin-published books)
+  const [indexedBooks, setIndexedBooks] = useState<KnowledgeBookMetadata[]>([]);
+  const [indexedBookChunks, setIndexedBookChunks] = useState<KnowledgeBookChunk[]>([]);
+  const [loadingKnowledgeIndex, setLoadingKnowledgeIndex] = useState<boolean>(false);
+
+  const refreshKnowledgeIndex = async () => {
+    setLoadingKnowledgeIndex(true);
+    try {
+      const [localData, cloudData] = await Promise.all([
+        loadAllIndexedBooksAndChunks().catch(() => ({ books: [], chunks: [] })),
+        fetchPublishedKnowledgeBooks().catch(() => ({ books: [], chunks: [] })),
+      ]);
+
+      const mergedBooksMap = new Map<string, KnowledgeBookMetadata>();
+      for (const b of cloudData.books) mergedBooksMap.set(b.id, b);
+      for (const b of localData.books) mergedBooksMap.set(b.id, b);
+
+      const mergedChunksMap = new Map<string, KnowledgeBookChunk>();
+      for (const c of cloudData.chunks) mergedChunksMap.set(c.id, c);
+      for (const c of localData.chunks) mergedChunksMap.set(c.id, c);
+
+      setIndexedBooks(
+        Array.from(mergedBooksMap.values()).sort((a, b) => (b.indexedAtMs || 0) - (a.indexedAtMs || 0))
+      );
+      setIndexedBookChunks(Array.from(mergedChunksMap.values()));
+    } finally {
+      setLoadingKnowledgeIndex(false);
+    }
+  };
+
+  const deleteUserIndexedBook = async (bookId: string) => {
+    await deleteIndexedBookFromIdb(bookId);
+    await refreshKnowledgeIndex();
+  };
+
+  const adminPublishKnowledgeBook = async (
+    metadata: KnowledgeBookMetadata,
+    chunks: KnowledgeBookChunk[]
+  ) => {
+    const adminUser = assertVerifiedAdmin();
+    await publishKnowledgeBookAsAdmin(adminUser.uid, metadata, chunks);
+    await refreshKnowledgeIndex();
+  };
+
+  const adminDeleteKnowledgeBook = async (bookId: string) => {
+    assertVerifiedAdmin();
+    await deleteKnowledgeBookAsAdmin(bookId);
+    await deleteIndexedBookFromIdb(bookId);
+    await refreshKnowledgeIndex();
+  };
+
+  // Per-User Learning Memory (recent topics, saved questions, book references, practice history)
+  const [learningMemory, setLearningMemory] = useState<LearningMemoryState>(() =>
+    loadLocalLearningMemory(null)
+  );
+
+  const persistMemoryHelper = (next: LearningMemoryState, preferredModule?: NexoraModuleId) => {
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      void persistLearningMemoryToFirestore(uid, next, preferredModule).catch(() => {});
+    } else {
+      saveLocalLearningMemory(next, null);
+    }
+  };
+
+  const recordTopicVisit = (subjectId: string, chapterTitle?: string) => {
+    setLearningMemory((prev) => {
+      const nextSubjects = [
+        subjectId,
+        ...prev.recentSubjects.filter((s) => s !== subjectId),
+      ].slice(0, 15);
+      const nextChapters = chapterTitle
+        ? [
+            { subjectId, chapterTitle, visitedAtMs: Date.now() },
+            ...prev.recentChapters.filter(
+              (c) => !(c.subjectId === subjectId && c.chapterTitle === chapterTitle)
+            ),
+          ].slice(0, 25)
+        : prev.recentChapters;
+      const next: LearningMemoryState = {
+        ...prev,
+        recentSubjects: nextSubjects,
+        recentChapters: nextChapters,
+        updatedAtMs: Date.now(),
+      };
+      persistMemoryHelper(next);
+      return next;
+    });
+  };
+
+  const toggleBookmarkQuestion = (entry: {
+    id: string;
+    questionText: string;
+    subjectId: string;
+    chapterTitle?: string;
+    answerSummary?: string;
+  }) => {
+    setLearningMemory((prev) => {
+      const exists = prev.savedQuestions.some((q) => q.questionId === entry.id);
+      const nextSaved = exists
+        ? prev.savedQuestions.filter((q) => q.questionId !== entry.id)
+        : [
+            {
+              questionId: entry.id,
+              question: entry.questionText,
+              subjectId: entry.subjectId as SubjectId,
+              chapterTitle: entry.chapterTitle || 'General',
+              savedAtMs: Date.now(),
+            },
+            ...prev.savedQuestions,
+          ].slice(0, 80);
+      const next: LearningMemoryState = {
+        ...prev,
+        savedQuestions: nextSaved,
+        updatedAtMs: Date.now(),
+      };
+      persistMemoryHelper(next);
+      return next;
+    });
+  };
+
+  const recordBookAccess = (bookId: string, bookTitle: string, lastPage?: number | null) => {
+    setLearningMemory((prev) => {
+      const nextRefs = [
+        { bookId, bookTitle, lastPage: lastPage ?? null, accessedAtMs: Date.now() },
+        ...prev.bookReferences.filter((b) => b.bookId !== bookId),
+      ].slice(0, 25);
+      const next: LearningMemoryState = {
+        ...prev,
+        bookReferences: nextRefs,
+        updatedAtMs: Date.now(),
+      };
+      persistMemoryHelper(next);
+      return next;
+    });
+  };
+
+  const recordPracticeHistory = (entry: {
+    subjectId: string;
+    chapterTitle?: string;
+    score: number;
+    total: number;
+    moduleId: NexoraModuleId;
+  }) => {
+    setLearningMemory((prev) => {
+      const nextHist = [
+        {
+          id: `prac_${Date.now()}`,
+          subjectId: entry.subjectId as SubjectId,
+          chapterTitle: entry.chapterTitle || 'Practice Set',
+          questionCount: entry.total,
+          correctCount: entry.score,
+          attemptedAtMs: Date.now(),
+        },
+        ...prev.practiceHistory,
+      ].slice(0, 60);
+      const next: LearningMemoryState = {
+        ...prev,
+        practiceHistory: nextHist,
+        updatedAtMs: Date.now(),
+      };
+      persistMemoryHelper(next, entry.moduleId);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    void refreshKnowledgeIndex();
+    if (firebaseUser?.uid) {
+      void fetchLearningMemoryFromFirestore(firebaseUser.uid)
+        .then((mem) => setLearningMemory(mem))
+        .catch(() => setLearningMemory(loadLocalLearningMemory(firebaseUser.uid)));
+    } else {
+      setLearningMemory(loadLocalLearningMemory(null));
+    }
+  }, [firebaseUser?.uid]);
+
   const [themeStudio, setThemeStudioRaw] = useState<ThemeStudioConfig>(() => {
     const cachedGuest = readCachedThemeStudio(null);
     if (cachedGuest) return cachedGuest;
     const savedTheme = localStorage.getItem('nexora_theme');
-    if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'aurora') {
+    if (
+      savedTheme === 'light' ||
+      savedTheme === 'dark' ||
+      savedTheme === 'midnight_aurora' ||
+      savedTheme === 'ocean' ||
+      savedTheme === 'aurora'
+    ) {
       return deriveThemeStudioFromPreference(savedTheme);
     }
     if (localStorage.getItem('nexora_dark') === 'true') {
@@ -657,7 +965,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deriveThemePreferenceFromStudio(readCachedThemeStudio(null) || DEFAULT_THEME_STUDIO)
   );
   const effectiveThemeStudio = previewThemeStudio || themeStudio;
-  const darkMode = effectiveThemeStudio.contrastMode !== 'light';
+  const darkMode =
+    effectiveThemeStudio.contrastMode === 'dark' || effectiveThemeStudio.contrastMode === 'amoled';
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [localNotifications, setLocalNotifications] =
@@ -760,6 +1069,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [adminImages, setAdminImages] = useState<AdminImage[]>([]);
   const [adminPdfs, setAdminPdfs] = useState<AdminPdf[]>([]);
   const [adminNotes, setAdminNotes] = useState<AdminNote[]>([]);
+  const [flashcardDecks, setFlashcardDecks] = useState<FlashcardDeck[]>(() =>
+    loadLocalFlashcardDecks('guest')
+  );
+  const [codingProjects, setCodingProjects] = useState<CodingProject[]>(() =>
+    loadLocalCodingProjects('guest')
+  );
   const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>([]);
   const [recentXpToast, setRecentXpToast] = useState<XpToastNotification | null>(null);
   const [completedChapterIds, setCompletedChapterIds] = useState<string[]>(() => {
@@ -962,7 +1277,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     try {
       localStorage.setItem('nexora_theme', themePreference);
-      localStorage.setItem('nexora_dark', themePreference !== 'light' ? 'true' : 'false');
+      localStorage.setItem(
+        'nexora_dark',
+        themePreference === 'dark' ||
+          themePreference === 'midnight_aurora' ||
+          themePreference === 'ocean' ||
+          themePreference === 'aurora'
+          ? 'true'
+          : 'false'
+      );
     } catch {}
   }, [themePreference]);
 
@@ -1099,6 +1422,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [firebaseUser, isAdmin, firestoreReady, authLoading]);
 
+  // Subscribe to per-user Flashcard Decks & Coding Studio Projects (Firestore when signed in, localStorage for guest)
+  useEffect(() => {
+    if (authLoading) return;
+    const activeUid = firebaseUser && firestoreReady ? firebaseUser.uid : 'guest';
+    const unsubDecks = subscribeUserFlashcardDecks(activeUid, setFlashcardDecks);
+    const unsubProjects = subscribeUserCodingProjects(activeUid, setCodingProjects);
+    return () => {
+      unsubDecks();
+      unsubProjects();
+    };
+  }, [authLoading, firebaseUser, firestoreReady]);
+
   const refreshBankQuestions = async () => {
     const res = await fetchQuestionsFromFirestore();
     setBankQuestions(res.questions);
@@ -1106,8 +1441,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     if (authLoading) return;
+    if (firebaseUser && !firestoreReady) return;
     void refreshBankQuestions();
-  }, [authLoading, firebaseUser?.uid]);
+  }, [authLoading, firebaseUser?.uid, firestoreReady]);
 
   // Core idempotent XP award helper
   const awardXp = async (
@@ -1564,8 +1900,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const resolvedInviteCode = data.inviteCode || buildInviteCode(fbUser.uid);
           const resolvedGrade = data.grade || '8';
           const resolvedThemePreference: ThemePreference | undefined =
-            data.themePreference === 'aurora' || data.themePreference === 'dark' || data.themePreference === 'light'
-              ? data.themePreference
+            data.themePreference === 'midnight_aurora' ||
+            data.themePreference === 'ocean' ||
+            data.themePreference === 'aurora' ||
+            data.themePreference === 'dark' ||
+            data.themePreference === 'light'
+              ? normalizeThemePreference(data.themePreference)
               : undefined;
           const resolvedThemeStudio: ThemeStudioConfig = data.themeStudio
             ? sanitizeThemeStudioConfig(data.themeStudio)
@@ -1808,6 +2148,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const scheduleTokenRecovery = (fbUser: FirebaseUser) => {
       clearTokenRetry();
+      void disableNetwork(db).catch(() => {});
       const attemptRecover = async () => {
         if (isDisposed || !auth.currentUser || auth.currentUser.uid !== fbUser.uid) {
           clearTokenRetry();
@@ -1816,6 +2157,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
           await fbUser.getIdToken(false);
           clearTokenRetry();
+          await enableNetwork(db).catch(() => {});
           await hydrateAuthenticatedUser(fbUser);
         } catch {
           if (!isDisposed) {
@@ -1841,6 +2183,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isDisposed) return;
 
       setFirebaseUser(fbUser);
+      syncWorkspaceTokenWithFirebaseUser(fbUser?.uid || null);
 
       if (fbUser) {
         setIsAuthenticated(true);
@@ -1858,6 +2201,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (isDisposed) return;
 
         if (tokenOk) {
+          await enableNetwork(db).catch(() => {});
           await hydrateAuthenticatedUser(fbUser);
         } else {
           scheduleTokenRecovery(fbUser);
@@ -1867,6 +2211,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setNeedsRegistration(false);
         setFirestoreReady(false);
         setServerAdminVerified(false);
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void enableNetwork(db).catch(() => {});
+        }
         setUnreadChatCount(0);
         setDirectoryUsers([]);
         setPendingChessInvites([]);
@@ -1951,16 +2298,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     theme: ThemePreference
   ): Promise<{ persistedToFirestore: boolean; error?: string }> => {
     const normalized = normalizeThemePreference(theme);
+    const isMidnightAurora = normalized === 'midnight_aurora' || normalized === 'aurora';
+    const isOcean = normalized === 'ocean';
     const syncedStudio: ThemeStudioConfig = sanitizeThemeStudioConfig({
       ...themeStudio,
       contrastMode: normalized === 'light' ? 'light' : 'dark',
-      backgroundStyle:
-        normalized === 'aurora'
-          ? 'aurora_mesh'
-          : themeStudio.backgroundStyle === 'aurora_mesh' || themeStudio.backgroundStyle === 'amoled_pure'
-          ? 'solid'
-          : themeStudio.backgroundStyle,
-      presetId: normalized === 'aurora' ? 'midnight_galaxy' : themeStudio.presetId,
+      backgroundStyle: isMidnightAurora
+        ? 'aurora_mesh'
+        : isOcean
+        ? 'gradient'
+        : themeStudio.backgroundStyle === 'aurora_mesh' || themeStudio.backgroundStyle === 'amoled_pure'
+        ? 'solid'
+        : themeStudio.backgroundStyle,
+      cardStyle: isMidnightAurora || isOcean ? 'glass' : themeStudio.cardStyle,
+      accentColor: isMidnightAurora
+        ? 'purple'
+        : isOcean
+        ? 'sky'
+        : themeStudio.accentColor,
+      presetId: isMidnightAurora
+        ? 'midnight_aurora'
+        : isOcean
+        ? 'ocean_blue'
+        : themeStudio.presetId === 'midnight_aurora' || themeStudio.presetId === 'ocean_blue'
+        ? 'default'
+        : themeStudio.presetId,
       updatedAtMs: Date.now(),
     });
     const activeUid = firebaseUser?.uid || auth.currentUser?.uid || null;
@@ -1973,7 +2335,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       localStorage.setItem('nexora_theme', normalized);
-      localStorage.setItem('nexora_dark', normalized !== 'light' ? 'true' : 'false');
+      localStorage.setItem(
+        'nexora_dark',
+        normalized === 'dark' || isMidnightAurora || isOcean ? 'true' : 'false'
+      );
     } catch {}
     setUser((prev) => ({
       ...prev,
@@ -2007,193 +2372,225 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       themePreference === 'light'
         ? 'dark'
         : themePreference === 'dark'
-        ? 'aurora'
+        ? 'midnight_aurora'
+        : themePreference === 'midnight_aurora' || themePreference === 'aurora'
+        ? 'ocean'
         : 'light';
     void saveThemePreference(next);
   };
 
-  // Google Sign-In and Automatic Registration in Firestore
-  const signInWithGoogle = async (
+  const syncAuthenticatedProfileAfterSignIn = async (
+    fbUser: FirebaseUser,
     preferredGrade?: string,
-    _preferredCurriculum?: 'ICSE'
-  ): Promise<boolean> => {
-    setAuthLoading(true);
-    setAuthError(null);
-    let resolveSyncLock: () => void = () => {};
-    signInSyncPromiseRef.current = new Promise<void>((resolve) => {
-      resolveSyncLock = resolve;
-    });
+    options?: {
+      forceRegistrationGate?: boolean;
+      explicitName?: string;
+    }
+  ): Promise<void> => {
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const fbUser = result.user;
+      await fbUser.getIdToken(false);
+    } catch {}
+    setFirestoreReady(true);
+
+    const adminVerify = await verifyAdminSessionWithBackend(fbUser);
+    setServerAdminVerified(adminVerify.isAdmin && adminVerify.isSuperAdmin);
+    const resolvedRole = adminVerify.isAdmin ? 'admin' : 'student';
+
+    const userDocRef = doc(db, 'users', fbUser.uid);
+    let userSnap;
+    try {
+      userSnap = await getDoc(userDocRef);
+    } catch (err) {
+      console.warn('Initial getDoc caught notice:', err);
+    }
+
+    let isNewRegistrationRequired = false;
+    let profileData: UserProfile;
+
+    if (userSnap && userSnap.exists()) {
+      const data = userSnap.data();
+      const resolvedName =
+        data.name || options?.explicitName || fbUser.displayName || 'Student';
+      const resolvedUsername = data.username || buildUsername(resolvedName, fbUser.uid);
+      const resolvedInviteCode = data.inviteCode || buildInviteCode(fbUser.uid);
+      const resolvedGrade = data.grade || preferredGrade || activeClass || '8';
+      const resolvedThemePreference: ThemePreference | undefined =
+        data.themePreference === 'midnight_aurora' ||
+        data.themePreference === 'ocean' ||
+        data.themePreference === 'aurora' ||
+        data.themePreference === 'dark' ||
+        data.themePreference === 'light'
+          ? normalizeThemePreference(data.themePreference)
+          : undefined;
+      const resolvedThemeStudio: ThemeStudioConfig = data.themeStudio
+        ? sanitizeThemeStudioConfig(data.themeStudio)
+        : readCachedThemeStudio(fbUser.uid) ||
+          deriveThemeStudioFromPreference(resolvedThemePreference);
+      isNewRegistrationRequired =
+        resolvedRole !== 'admin' && data.registrationCompleted === false;
+
+      profileData = {
+        id: fbUser.uid,
+        uid: fbUser.uid,
+        name: resolvedName,
+        username: resolvedUsername,
+        inviteCode: resolvedInviteCode,
+        email: data.email || fbUser.email || '',
+        avatar: data.photoURL || fbUser.photoURL || DEFAULT_NEXORA_AVATAR,
+        photoURL: data.photoURL || fbUser.photoURL || '',
+        role: resolvedRole,
+        grade: resolvedGrade,
+        curriculum: 'ICSE',
+        targetExam: normalizeUserTargetExam(data.targetExam, resolvedGrade),
+        registrationCompleted: !isNewRegistrationRequired,
+        xp: typeof data.xp === 'number' ? data.xp : 150,
+        lifetimeXp: typeof data.lifetimeXp === 'number' ? data.lifetimeXp : undefined,
+        lastPurchaseId: typeof data.lastPurchaseId === 'string' ? data.lastPurchaseId : undefined,
+        equippedRewards:
+          data.equippedRewards && typeof data.equippedRewards === 'object'
+            ? data.equippedRewards
+            : undefined,
+        accountStatus: (() => {
+          const rawStatus =
+            data.accountStatus === 'suspended'
+              ? 'suspended'
+              : data.accountStatus === 'removed'
+              ? 'removed'
+              : 'active';
+          if (
+            rawStatus === 'suspended' &&
+            isSuspensionExpired(rawStatus, data.suspendedUntilMs)
+          ) {
+            return 'active';
+          }
+          return rawStatus;
+        })(),
+        suspensionReason:
+          typeof data.suspensionReason === 'string' ? data.suspensionReason : undefined,
+        suspendedUntilMs:
+          typeof data.suspendedUntilMs === 'number' ? data.suspendedUntilMs : null,
+        suspendedAt: data.suspendedAt ? String(data.suspendedAt) : undefined,
+        removedAt: data.removedAt ? String(data.removedAt) : undefined,
+        removedAtMs: typeof data.removedAtMs === 'number' ? data.removedAtMs : undefined,
+        restoredAt: data.restoredAt ? String(data.restoredAt) : undefined,
+        streakDays: typeof data.streakDays === 'number' ? data.streakDays : 1,
+        completedChapters:
+          typeof data.completedChapters === 'number' ? data.completedChapters : 0,
+        quizzesTaken: typeof data.quizzesTaken === 'number' ? data.quizzesTaken : 0,
+        totalCorrectAnswers:
+          typeof data.totalCorrectAnswers === 'number' ? data.totalCorrectAnswers : 0,
+        totalActivitiesCompleted:
+          typeof data.totalActivitiesCompleted === 'number' ? data.totalActivitiesCompleted : 0,
+        xpAchievedAtMs:
+          typeof data.xpAchievedAtMs === 'number' ? data.xpAchievedAtMs : undefined,
+        accuracy: typeof data.accuracy === 'number' ? data.accuracy : 0,
+        dailyStudyGoalMinutes:
+          typeof data.dailyStudyGoalMinutes === 'number' ? data.dailyStudyGoalMinutes : 120,
+        themePreference: deriveThemePreferenceFromStudio(resolvedThemeStudio),
+        themeStudio: resolvedThemeStudio,
+        coins: typeof data.coins === 'number' ? Math.max(0, Math.round(data.coins)) : 0,
+        gamingStats:
+          data.gamingStats && typeof data.gamingStats === 'object' ? data.gamingStats : undefined,
+        createdAt: data.createdAt ? String(data.createdAt) : undefined,
+        lastLoginAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+        lastActiveAtMs: Date.now(),
+      };
+
+      setPreviewThemeStudio(null);
+      setThemeStudioRaw(resolvedThemeStudio);
+      writeCachedThemeStudio(fbUser.uid, resolvedThemeStudio);
+      setThemePreferenceRaw(deriveThemePreferenceFromStudio(resolvedThemeStudio));
+
+      const shouldAutoRestore =
+        data.accountStatus === 'suspended' &&
+        isSuspensionExpired(data.accountStatus, data.suspendedUntilMs);
 
       try {
-        await fbUser.getIdToken(false);
-      } catch {}
-      setFirestoreReady(true);
-
-      const adminVerify = await verifyAdminSessionWithBackend(fbUser);
-      setServerAdminVerified(adminVerify.isAdmin && adminVerify.isSuperAdmin);
-      const resolvedRole = adminVerify.isAdmin ? 'admin' : 'student';
-
-      const userDocRef = doc(db, 'users', fbUser.uid);
-      let userSnap;
-      try {
-        userSnap = await getDoc(userDocRef);
-      } catch (err) {
-        console.warn('Initial getDoc caught notice:', err);
+        await updateDoc(userDocRef, {
+          lastLoginAt: serverTimestamp(),
+          username: resolvedUsername,
+          inviteCode: resolvedInviteCode,
+          curriculum: 'ICSE',
+          ...(shouldAutoRestore
+            ? {
+                accountStatus: 'active',
+                suspensionReason: '',
+                suspendedUntilMs: null,
+                restoredAt: new Date().toISOString(),
+              }
+            : {}),
+          ...(resolvedRole === 'admin' ? { role: 'admin', registrationCompleted: true } : {}),
+        });
+      } catch (e) {
+        console.warn('Update login timestamp skipped:', e);
       }
+    } else {
+      const gradeToSet = preferredGrade || activeClass || '8';
+      const targetExamToSet = recommendTargetExamForGrade(gradeToSet);
+      const resolvedName =
+        (options?.explicitName || fbUser.displayName || 'NEXORA Scholar').trim().slice(0, 100) ||
+        'NEXORA Scholar';
+      const resolvedUsername = buildUsername(resolvedName, fbUser.uid);
+      const resolvedInviteCode = buildInviteCode(fbUser.uid);
+      // Brand-new users always start cleanly with DEFAULT_THEME_STUDIO (no cross-account bleed)
+      const initialThemeStudio: ThemeStudioConfig = {
+        ...DEFAULT_THEME_STUDIO,
+        updatedAtMs: Date.now(),
+      };
+      const initialThemePreference: ThemePreference =
+        deriveThemePreferenceFromStudio(initialThemeStudio);
+      const regCompleted = resolvedRole === 'admin' && !options?.forceRegistrationGate;
+      isNewRegistrationRequired = !regCompleted;
 
-      let isNewRegistrationRequired = false;
-      let profileData: UserProfile;
+      setPreviewThemeStudio(null);
+      setThemeStudioRaw(initialThemeStudio);
+      writeCachedThemeStudio(fbUser.uid, initialThemeStudio);
+      setThemePreferenceRaw(initialThemePreference);
 
-      if (userSnap && userSnap.exists()) {
-        const data = userSnap.data();
-        const resolvedName = data.name || fbUser.displayName || 'Student';
-        const resolvedUsername = data.username || buildUsername(resolvedName, fbUser.uid);
-        const resolvedInviteCode = data.inviteCode || buildInviteCode(fbUser.uid);
-        const resolvedGrade = data.grade || preferredGrade || activeClass || '8';
-        const resolvedThemePreference: ThemePreference | undefined =
-          data.themePreference === 'aurora' || data.themePreference === 'dark' || data.themePreference === 'light'
-            ? data.themePreference
-            : undefined;
-        const resolvedThemeStudio: ThemeStudioConfig = data.themeStudio
-          ? sanitizeThemeStudioConfig(data.themeStudio)
-          : readCachedThemeStudio(fbUser.uid) ||
-            deriveThemeStudioFromPreference(resolvedThemePreference);
-        isNewRegistrationRequired =
-          resolvedRole !== 'admin' && data.registrationCompleted === false;
+      profileData = {
+        id: fbUser.uid,
+        uid: fbUser.uid,
+        name: resolvedName,
+        username: resolvedUsername,
+        inviteCode: resolvedInviteCode,
+        email: fbUser.email || '',
+        avatar: fbUser.photoURL || DEFAULT_NEXORA_AVATAR,
+        photoURL: fbUser.photoURL || DEFAULT_NEXORA_AVATAR,
+        role: resolvedRole,
+        grade: gradeToSet,
+        curriculum: 'ICSE',
+        targetExam: targetExamToSet,
+        registrationCompleted: regCompleted,
+        xp: 150,
+        streakDays: 1,
+        completedChapters: 0,
+        quizzesTaken: 0,
+        totalCorrectAnswers: 0,
+        totalActivitiesCompleted: 0,
+        xpAchievedAtMs: Date.now(),
+        accuracy: 0,
+        dailyStudyGoalMinutes: 120,
+        themePreference: initialThemePreference,
+        themeStudio: initialThemeStudio,
+        createdAt: new Date().toISOString(),
+        lastLoginAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+        lastActiveAtMs: Date.now(),
+      };
 
-        profileData = {
-          id: fbUser.uid,
+      try {
+        await setDoc(userDocRef, {
           uid: fbUser.uid,
-          name: resolvedName,
+          name: profileData.name,
           username: resolvedUsername,
           inviteCode: resolvedInviteCode,
-          email: data.email || fbUser.email || '',
-          avatar:
-            data.photoURL ||
-            fbUser.photoURL ||
-            DEFAULT_NEXORA_AVATAR,
-          photoURL: data.photoURL || fbUser.photoURL || '',
+          email: profileData.email,
+          photoURL: profileData.avatar,
           role: resolvedRole,
-          grade: resolvedGrade,
+          grade: profileData.grade,
           curriculum: 'ICSE',
-          targetExam: normalizeUserTargetExam(data.targetExam, resolvedGrade),
-          registrationCompleted: !isNewRegistrationRequired,
-          xp: typeof data.xp === 'number' ? data.xp : 150,
-          lifetimeXp: typeof data.lifetimeXp === 'number' ? data.lifetimeXp : undefined,
-          lastPurchaseId: typeof data.lastPurchaseId === 'string' ? data.lastPurchaseId : undefined,
-          equippedRewards:
-            data.equippedRewards && typeof data.equippedRewards === 'object'
-              ? data.equippedRewards
-              : undefined,
-          accountStatus: (() => {
-            const rawStatus =
-              data.accountStatus === 'suspended'
-                ? 'suspended'
-                : data.accountStatus === 'removed'
-                ? 'removed'
-                : 'active';
-            if (
-              rawStatus === 'suspended' &&
-              isSuspensionExpired(rawStatus, data.suspendedUntilMs)
-            ) {
-              return 'active';
-            }
-            return rawStatus;
-          })(),
-          suspensionReason:
-            typeof data.suspensionReason === 'string' ? data.suspensionReason : undefined,
-          suspendedUntilMs:
-            typeof data.suspendedUntilMs === 'number' ? data.suspendedUntilMs : null,
-          suspendedAt: data.suspendedAt ? String(data.suspendedAt) : undefined,
-          removedAt: data.removedAt ? String(data.removedAt) : undefined,
-          removedAtMs: typeof data.removedAtMs === 'number' ? data.removedAtMs : undefined,
-          restoredAt: data.restoredAt ? String(data.restoredAt) : undefined,
-          streakDays: typeof data.streakDays === 'number' ? data.streakDays : 1,
-          completedChapters: typeof data.completedChapters === 'number' ? data.completedChapters : 0,
-          quizzesTaken: typeof data.quizzesTaken === 'number' ? data.quizzesTaken : 0,
-          totalCorrectAnswers:
-            typeof data.totalCorrectAnswers === 'number' ? data.totalCorrectAnswers : 0,
-          totalActivitiesCompleted:
-            typeof data.totalActivitiesCompleted === 'number' ? data.totalActivitiesCompleted : 0,
-          xpAchievedAtMs:
-            typeof data.xpAchievedAtMs === 'number' ? data.xpAchievedAtMs : undefined,
-          accuracy: typeof data.accuracy === 'number' ? data.accuracy : 0,
-          dailyStudyGoalMinutes:
-            typeof data.dailyStudyGoalMinutes === 'number' ? data.dailyStudyGoalMinutes : 120,
-          themePreference: deriveThemePreferenceFromStudio(resolvedThemeStudio),
-          themeStudio: resolvedThemeStudio,
-          coins: typeof data.coins === 'number' ? Math.max(0, Math.round(data.coins)) : 0,
-          gamingStats:
-            data.gamingStats && typeof data.gamingStats === 'object' ? data.gamingStats : undefined,
-          createdAt: data.createdAt ? String(data.createdAt) : undefined,
-          lastLoginAt: new Date().toISOString(),
-          lastActiveAt: new Date().toISOString(),
-          lastActiveAtMs: Date.now(),
-        };
-
-        setPreviewThemeStudio(null);
-        setThemeStudioRaw(resolvedThemeStudio);
-        writeCachedThemeStudio(fbUser.uid, resolvedThemeStudio);
-        setThemePreferenceRaw(deriveThemePreferenceFromStudio(resolvedThemeStudio));
-
-        const shouldAutoRestore =
-          data.accountStatus === 'suspended' &&
-          isSuspensionExpired(data.accountStatus, data.suspendedUntilMs);
-
-        try {
-          await updateDoc(userDocRef, {
-            lastLoginAt: serverTimestamp(),
-            username: resolvedUsername,
-            inviteCode: resolvedInviteCode,
-            curriculum: 'ICSE',
-            ...(shouldAutoRestore
-              ? {
-                  accountStatus: 'active',
-                  suspensionReason: '',
-                  suspendedUntilMs: null,
-                  restoredAt: new Date().toISOString(),
-                }
-              : {}),
-            ...(resolvedRole === 'admin' ? { role: 'admin', registrationCompleted: true } : {}),
-          });
-        } catch (e) {
-          console.warn('Update login timestamp skipped:', e);
-        }
-      } else {
-        const gradeToSet = preferredGrade || activeClass || '8';
-        const targetExamToSet = recommendTargetExamForGrade(gradeToSet);
-        const resolvedName = fbUser.displayName || 'NEXORA Scholar';
-        const resolvedUsername = buildUsername(resolvedName, fbUser.uid);
-        const resolvedInviteCode = buildInviteCode(fbUser.uid);
-        // Brand-new users always start cleanly with DEFAULT_THEME_STUDIO (no cross-account bleed)
-        const initialThemeStudio: ThemeStudioConfig = { ...DEFAULT_THEME_STUDIO, updatedAtMs: Date.now() };
-        const initialThemePreference: ThemePreference = deriveThemePreferenceFromStudio(initialThemeStudio);
-        const regCompleted = resolvedRole === 'admin';
-        isNewRegistrationRequired = !regCompleted;
-
-        setPreviewThemeStudio(null);
-        setThemeStudioRaw(initialThemeStudio);
-        writeCachedThemeStudio(fbUser.uid, initialThemeStudio);
-        setThemePreferenceRaw(initialThemePreference);
-
-        profileData = {
-          id: fbUser.uid,
-          uid: fbUser.uid,
-          name: resolvedName,
-          username: resolvedUsername,
-          inviteCode: resolvedInviteCode,
-          email: fbUser.email || '',
-          avatar:
-            fbUser.photoURL ||
-            DEFAULT_NEXORA_AVATAR,
-          photoURL: fbUser.photoURL || '',
-          role: resolvedRole,
-          grade: gradeToSet,
-          curriculum: 'ICSE',
-          targetExam: targetExamToSet,
+          targetExam: profileData.targetExam,
           registrationCompleted: regCompleted,
           xp: 150,
           streakDays: 1,
@@ -2206,91 +2603,101 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           dailyStudyGoalMinutes: 120,
           themePreference: initialThemePreference,
           themeStudio: initialThemeStudio,
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString(),
+          createdAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
           lastActiveAt: new Date().toISOString(),
           lastActiveAtMs: Date.now(),
-        };
+        });
+      } catch (err) {
+        console.error('Failed to create user record in Firestore:', err);
+      }
+    }
 
+    await syncUserDirectoryPresence(
+      {
+        uid: fbUser.uid,
+        name: profileData.name,
+        username: profileData.username,
+        inviteCode: profileData.inviteCode,
+        photoURL: profileData.avatar,
+        avatarKey: profileData.equippedRewards?.avatarKey,
+        grade: profileData.grade,
+      },
+      true
+    );
+    await syncUserToLeaderboard(profileData, fbUser.uid);
+
+    setNeedsRegistration(isNewRegistrationRequired);
+    setUser(profileData);
+    setActiveClass(
+      profileData.grade === '11' || profileData.grade === '12' ? 'jee_prep' : profileData.grade
+    );
+    setActiveCurriculumState('ICSE');
+    if (profileData.dailyStudyGoalMinutes) {
+      setDailyStudyGoalMinutes(profileData.dailyStudyGoalMinutes);
+    }
+    setIsAuthenticated(true);
+    setGuestPreview(false);
+    setIsAuthModalOpen(false);
+    setActiveView('dashboard');
+  };
+
+  // Handle Google redirect completion when returning from native Android / mobile fallback redirect
+  useEffect(() => {
+    let active = true;
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (!active || !result?.user) return;
+        await syncAuthenticatedProfileAfterSignIn(result.user);
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = mapFirebaseAuthErrorMessage(err);
+        if (msg) setAuthError(msg);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Google Sign-In and Automatic Registration in Firestore
+  const signInWithGoogle = async (
+    preferredGrade?: string,
+    _preferredCurriculum?: 'ICSE'
+  ): Promise<boolean> => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessNotice(null);
+    let resolveSyncLock: () => void = () => {};
+    signInSyncPromiseRef.current = new Promise<void>((resolve) => {
+      resolveSyncLock = resolve;
+    });
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      await syncAuthenticatedProfileAfterSignIn(result.user, preferredGrade);
+      return true;
+    } catch (error: any) {
+      const isCapacitorNative =
+        typeof window !== 'undefined' &&
+        typeof (window as any).Capacitor?.isNativePlatform === 'function' &&
+        Boolean((window as any).Capacitor.isNativePlatform());
+
+      if (
+        isCapacitorNative &&
+        (error?.code === 'auth/popup-blocked' ||
+          error?.code === 'auth/operation-not-supported-in-this-environment')
+      ) {
         try {
-          await setDoc(userDocRef, {
-            uid: fbUser.uid,
-            name: profileData.name,
-            username: resolvedUsername,
-            inviteCode: resolvedInviteCode,
-            email: profileData.email,
-            photoURL: profileData.avatar,
-            role: resolvedRole,
-            grade: profileData.grade,
-            curriculum: 'ICSE',
-            targetExam: profileData.targetExam,
-            registrationCompleted: regCompleted,
-            xp: 150,
-            streakDays: 1,
-            completedChapters: 0,
-            quizzesTaken: 0,
-            totalCorrectAnswers: 0,
-            totalActivitiesCompleted: 0,
-            xpAchievedAtMs: Date.now(),
-            accuracy: 0,
-            dailyStudyGoalMinutes: 120,
-            themePreference: initialThemePreference,
-            themeStudio: initialThemeStudio,
-            createdAt: serverTimestamp(),
-            lastLoginAt: serverTimestamp(),
-            lastActiveAt: new Date().toISOString(),
-            lastActiveAtMs: Date.now(),
-          });
-        } catch (err) {
-          console.error('Failed to create user record in Firestore:', err);
+          await signInWithRedirect(auth, googleProvider);
+          return true;
+        } catch (redirectErr) {
+          setAuthError(mapFirebaseAuthErrorMessage(redirectErr, 'Google Sign-In failed.'));
+          return false;
         }
       }
 
-      await syncUserDirectoryPresence(
-        {
-          uid: fbUser.uid,
-          name: profileData.name,
-          username: profileData.username,
-          inviteCode: profileData.inviteCode,
-          photoURL: profileData.avatar,
-          avatarKey: profileData.equippedRewards?.avatarKey,
-          grade: profileData.grade,
-        },
-        true
-      );
-      await syncUserToLeaderboard(profileData, fbUser.uid);
-
-      setNeedsRegistration(isNewRegistrationRequired);
-      setUser(profileData);
-      setActiveClass(
-        profileData.grade === '11' || profileData.grade === '12' ? 'jee_prep' : profileData.grade
-      );
-      setActiveCurriculumState('ICSE');
-      if (profileData.dailyStudyGoalMinutes) {
-        setDailyStudyGoalMinutes(profileData.dailyStudyGoalMinutes);
-      }
-      setIsAuthenticated(true);
-      setGuestPreview(false);
-      setIsAuthModalOpen(false);
-      setActiveView('dashboard');
-      return true;
-    } catch (error: any) {
       console.error('Google Sign-In caught error:', error);
-      let errorMsg = 'Google Sign-In failed. Please try again.';
-      if (error?.code === 'auth/popup-closed-by-user') {
-        errorMsg = 'Sign-in cancelled: The Google authentication pop-up window was closed before completion.';
-      } else if (error?.code === 'auth/popup-blocked') {
-        errorMsg = 'Pop-up blocked: Your browser prevented the Google sign-in window from opening. Please enable pop-ups for this site.';
-      } else if (error?.code === 'auth/cancelled-popup-request') {
-        errorMsg = 'A previous sign-in attempt was cancelled. Please try again.';
-      } else if (error?.code === 'auth/network-request-failed') {
-        errorMsg = 'Network connectivity error: Please verify your internet connection.';
-      } else if (error?.code === 'auth/unauthorized-domain') {
-        errorMsg = 'Firebase Domain Authorization: This host domain is waiting for authorization in the Firebase Console.';
-      } else if (error?.message) {
-        errorMsg = error.message;
-      }
-      setAuthError(errorMsg);
+      setAuthError(mapFirebaseAuthErrorMessage(error, 'Google Sign-In failed. Please try again.'));
       return false;
     } finally {
       resolveSyncLock();
@@ -2299,9 +2706,130 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  // Email & Password Registration (always routes new student through registration completion gate)
+  const registerWithEmailPassword = async (payload: {
+    name: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    grade?: string;
+  }): Promise<boolean> => {
+    const validated = validateEmailRegistrationInput(payload);
+    if (!validated.valid) {
+      setAuthError(validated.error || 'Please check your registration details.');
+      return false;
+    }
+
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessNotice(null);
+    let resolveSyncLock: () => void = () => {};
+    signInSyncPromiseRef.current = new Promise<void>((resolve) => {
+      resolveSyncLock = resolve;
+    });
+
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, validated.email, validated.password);
+      try {
+        await updateProfile(cred.user, { displayName: validated.name });
+      } catch {
+        // Non-fatal if displayName update fails; Firestore stores profile name directly
+      }
+      await syncAuthenticatedProfileAfterSignIn(cred.user, payload.grade || activeClass || '8', {
+        forceRegistrationGate: true,
+        explicitName: validated.name,
+      });
+      return true;
+    } catch (error: any) {
+      console.error('Email/Password Registration error:', error);
+      setAuthError(
+        mapFirebaseAuthErrorMessage(error, 'Unable to create account. Please check your details.')
+      );
+      return false;
+    } finally {
+      resolveSyncLock();
+      signInSyncPromiseRef.current = null;
+      setAuthLoading(false);
+    }
+  };
+
+  // Email & Password Login
+  const signInWithEmailPassword = async (payload: {
+    email: string;
+    password: string;
+  }): Promise<boolean> => {
+    const emailCheck = validateEmailAddress(payload.email);
+    if (!emailCheck.valid) {
+      setAuthError(emailCheck.error || 'Please enter a valid email address.');
+      return false;
+    }
+    const pwdCheck = validatePasswordStrength(payload.password);
+    if (!pwdCheck.valid) {
+      setAuthError(pwdCheck.error || 'Please enter your password.');
+      return false;
+    }
+
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessNotice(null);
+    let resolveSyncLock: () => void = () => {};
+    signInSyncPromiseRef.current = new Promise<void>((resolve) => {
+      resolveSyncLock = resolve;
+    });
+
+    try {
+      const cred = await signInWithEmailAndPassword(auth, emailCheck.email, payload.password);
+      await syncAuthenticatedProfileAfterSignIn(cred.user);
+      return true;
+    } catch (error: any) {
+      console.error('Email/Password Sign-In error:', error);
+      setAuthError(
+        mapFirebaseAuthErrorMessage(error, 'Sign-in failed. Check your email and password.')
+      );
+      return false;
+    } finally {
+      resolveSyncLock();
+      signInSyncPromiseRef.current = null;
+      setAuthLoading(false);
+    }
+  };
+
+  // Forgot Password Reset Email
+  const sendPasswordReset = async (
+    rawEmail: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    const emailCheck = validateEmailAddress(rawEmail);
+    if (!emailCheck.valid) {
+      const msg = emailCheck.error || 'Please enter a valid email address.';
+      setAuthError(msg);
+      return { ok: false, message: msg };
+    }
+
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessNotice(null);
+    try {
+      await sendPasswordResetEmail(auth, emailCheck.email);
+      const message = `Password reset link sent to ${emailCheck.email}. Check your inbox and spam folder.`;
+      setAuthSuccessNotice(message);
+      return { ok: true, message };
+    } catch (error: any) {
+      const msg = mapFirebaseAuthErrorMessage(
+        error,
+        'Unable to send password reset email. Please verify your email address.'
+      );
+      setAuthError(msg);
+      return { ok: false, message: msg };
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   // Sign out user cleanly
   const signOutUser = async () => {
     setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessNotice(null);
     try {
       if (auth.currentUser) {
         await syncUserDirectoryPresence(
@@ -2320,6 +2848,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       console.warn('Firebase signout note:', err);
     } finally {
+      clearWorkspaceAccessToken();
       localStorage.removeItem('nexora_authenticated');
       setIsAuthenticated(false);
       setNeedsRegistration(false);
@@ -2659,6 +3188,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextGrade = payload.grade || '10';
     const nextExam = recommendTargetExamForGrade(nextGrade);
     const nextUsername = user.username || buildUsername(sanitizedName, firebaseUser?.uid || user.id);
+    const nextInviteCode = user.inviteCode || buildInviteCode(firebaseUser?.uid || user.id);
 
     const preservedTheme: ThemePreference =
       user.themePreference || themePreference;
@@ -2671,8 +3201,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           uid: firebaseUser.uid,
           name: sanitizedName,
           username: nextUsername,
+          inviteCode: nextInviteCode,
           email: user.email || firebaseUser.email || '',
-          photoURL: user.avatar || firebaseUser.photoURL || '',
+          photoURL: user.avatar || firebaseUser.photoURL || DEFAULT_NEXORA_AVATAR,
           role: user.role === 'admin' ? 'admin' : 'student',
           grade: nextGrade,
           curriculum: 'ICSE',
@@ -2680,6 +3211,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           themePreference: preservedTheme,
           registrationCompleted: true,
           lastLoginAt: serverTimestamp(),
+          lastActiveAt: new Date().toISOString(),
+          lastActiveAtMs: Date.now(),
         },
         { merge: true }
       );
@@ -3238,6 +3771,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return await seedInitialXpStoreItems(fbUser.uid);
   };
 
+  const saveFlashcardDeck = async (deck: FlashcardDeck): Promise<FlashcardDeck> => {
+    const isSignedIn = Boolean(firebaseUser && firestoreReady);
+    const uid = isSignedIn && firebaseUser ? firebaseUser.uid : 'guest';
+    const saved = await saveFlashcardDeckToStore(uid, deck, isSignedIn);
+    setFlashcardDecks((prev) => [saved, ...prev.filter((d) => d.id !== saved.id)]);
+    return saved;
+  };
+
+  const deleteFlashcardDeck = async (deckId: string): Promise<void> => {
+    const isSignedIn = Boolean(firebaseUser && firestoreReady);
+    const uid = isSignedIn && firebaseUser ? firebaseUser.uid : 'guest';
+    await deleteFlashcardDeckFromStore(uid, deckId, isSignedIn);
+    setFlashcardDecks((prev) => prev.filter((d) => d.id !== deckId));
+  };
+
+  const saveCodingProject = async (project: CodingProject): Promise<CodingProject> => {
+    const isSignedIn = Boolean(firebaseUser && firestoreReady);
+    const uid = isSignedIn && firebaseUser ? firebaseUser.uid : 'guest';
+    const saved = await saveCodingProjectToStore(uid, project, isSignedIn);
+    setCodingProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
+    return saved;
+  };
+
+  const deleteCodingProject = async (projectId: string): Promise<void> => {
+    const isSignedIn = Boolean(firebaseUser && firestoreReady);
+    const uid = isSignedIn && firebaseUser ? firebaseUser.uid : 'guest';
+    await deleteCodingProjectFromStore(uid, projectId, isSignedIn);
+    setCodingProjects((prev) => prev.filter((p) => p.id !== projectId));
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -3254,6 +3817,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingTutorContext,
         setPendingTutorContext,
         openAiTutorWithContext,
+        pendingSlidesDraft,
+        setPendingSlidesDraft,
+        indexedBooks,
+        indexedBookChunks,
+        loadingKnowledgeIndex,
+        refreshKnowledgeIndex,
+        deleteUserIndexedBook,
+        adminPublishKnowledgeBook,
+        adminDeleteKnowledgeBook,
+        learningMemory,
+        recordTopicVisit,
+        toggleBookmarkQuestion,
+        recordBookAccess,
+        recordPracticeHistory,
         themePreference,
         themeStudio,
         previewThemeStudio,
@@ -3364,10 +3941,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateAdminStoreItemFields,
         deleteAdminStoreItem,
         seedDefaultStoreItems,
+        flashcardDecks,
+        saveFlashcardDeck,
+        deleteFlashcardDeck,
+        codingProjects,
+        saveCodingProject,
+        deleteCodingProject,
         firebaseUser,
         authLoading,
         authError,
         setAuthError,
+        authSuccessNotice,
+        setAuthSuccessNotice,
         isAuthenticated,
         isAdmin,
         needsRegistration,
@@ -3375,6 +3960,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         guestPreview,
         setGuestPreview,
         signInWithGoogle,
+        registerWithEmailPassword,
+        signInWithEmailPassword,
+        sendPasswordReset,
         signOutUser,
         updateProfileSettings,
         clearLocalStudyCache,

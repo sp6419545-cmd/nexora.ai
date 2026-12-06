@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Send,
   Sparkles,
@@ -32,39 +32,36 @@ import {
   Image as ImageIcon,
   Mic,
   MicOff,
+  BookOpen,
+  Upload,
+  Bookmark,
+  CheckCircle2,
+  XCircle,
+  Cpu,
+  Camera,
+  FolderOpen,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { MathRenderer } from '../common/MathRenderer';
-import { AiDiagramResult, ChatMessage } from '../../types';
+import {
+  AiDiagramResult,
+  ChatMessage,
+  NexoraModuleId,
+  Question,
+  SubjectId,
+} from '../../types';
 import { CHAPTERS_DATA, SUBJECTS } from '../../data/mockData';
 import {
   formatAcademicLevelLabel,
   normalizeAcademicLevel,
 } from '../../utils/chatPromptBuilder';
 import {
-  ASPECT_RATIO_DIMENSIONS,
   getVisualDimensions,
-  sanitizeSvgForAspectRatio,
   VISUAL_STYLE_OPTIONS,
   type AiAspectRatio,
   type AiResolutionPreset,
   type AiVisualStyleMode,
 } from '../../utils/aiRouter';
-import { parseJsonResponseSafe } from '../../utils/safeJsonFetch';
-import { getOptionalFirebaseAuthHeaders } from '../../services/authHeaders';
-import {
-  ChatJobStage,
-  ChatJobStatus,
-  computeRetryDelayMs,
-  consumeSseBuffer,
-  containsTechnicalErrorLeak,
-  createClientRequestId,
-  formatElapsedThinkingTime,
-  getPollDelayMs,
-  getThinkingStageLabel,
-  shouldGiveUpPolling,
-  toUserSafeChatError,
-} from '../../utils/chatResilience';
 import {
   CHAT_THEME_CHANGE_EVENT,
   ChatThemeId,
@@ -86,65 +83,133 @@ import {
   buildConversationMarkdownExport,
   buildExportFileName,
   buildMultiPageStudyPdfBlob,
-  buildTopicStudyPdfPrompt,
   conversationToPdfSections,
   parseMarkdownIntoPdfSections,
 } from '../../utils/chatExportUtils';
+import {
+  detectBrowserLocalAi,
+  NEXORA_MODULES,
+  runNexoraIntelligenceEngine,
+} from '../../utils/nexoraIntelligenceEngine';
+import { generateBiologySvgDiagram } from '../../utils/biologyTutorEngine';
+import {
+  BookIngestProgress,
+  ingestDocumentFileInChunks,
+} from '../../utils/bookIntelligence';
+import { saveIndexedBook } from '../../utils/indexedDbKnowledge';
+import {
+  deleteTutorConversationFromFirestore,
+  fetchTutorConversationsFromFirestore,
+  saveTutorConversationToFirestore,
+} from '../../services/learningMemoryService';
+import {
+  askGeminiTutor,
+  fetchGeminiAiStatus,
+  GeminiClientApiError,
+  streamGeminiTutor,
+} from '../../services/geminiAiService';
+import {
+  getExamOptionsForClass,
+  normalizeExamPrepForClass,
+  normalizeTutorAnswerMode,
+  normalizeTutorClassLevel,
+  TUTOR_ANSWER_MODES,
+  TUTOR_BOARDS,
+  TUTOR_CLASSES,
+  TUTOR_SUBJECTS,
+} from '../../utils/geminiAiHelpers';
+import {
+  buildGeminiTutorAttachmentsPayload,
+  extractBase64FromDataUrl,
+  formatTutorAttachmentSize,
+  MAX_TUTOR_ATTACHMENTS,
+  TutorComposerAttachment,
+  validateTutorAttachmentFile,
+} from '../../utils/tutorAttachmentUtils';
+import type {
+  GeminiAiStatusResponse,
+  GeminiTutorAnswerMode,
+  GeminiTutorAttachment,
+  GeminiTutorBoard,
+} from '../../types';
 
 interface Conversation {
   id: string;
   title: string;
   timestamp: string;
+  moduleId?: NexoraModuleId;
   messages: ChatMessage[];
 }
 
-interface AttachedStudyFile {
-  name: string;
-  mimeType: string;
-  sizeLabel: string;
-  dataUrl: string;
-  isImage: boolean;
-}
+const UNCLEAR_IMAGE_OCR_MESSAGE =
+  'The uploaded image is unclear or has insufficient contrast/text to read reliably. Please try a sharper, high-contrast image.';
 
-interface FailedPayload {
-  convId: string;
-  text: string;
-  attachment: AttachedStudyFile | null;
-  priorMessages: ChatMessage[];
-  errorMsgId: string;
-}
+function getStarterPromptsForModuleAndLevel(moduleId: NexoraModuleId, level: string): string[] {
+  if (moduleId === 'jee_tutor') {
+    return [
+      'Calculate force for mass 5 kg and acceleration 4 m/s^2',
+      'Solve x^2 - 5x + 6 = 0',
+      'Balance Fe + O2 -> Fe2O3',
+    ];
+  }
+  if (moduleId === 'question_solver') {
+    return [
+      'Solve 2x^2 - 5x + 2 = 0',
+      'Find molecular mass of H2SO4',
+      'Calculate velocity if u = 4 m/s, a = 3 m/s^2, t = 5 s',
+    ];
+  }
+  if (moduleId === 'revision_assistant') {
+    return [
+      'Summarize Newton’s Laws of Motion and formulas',
+      'Revision summary of Refraction and Snell’s Law',
+      'Show labelled diagram of Plant Cell and organelles',
+    ];
+  }
+  if (moduleId === 'practice_generator') {
+    return [
+      'Generate 5 practice questions on Physics Force & Pressure',
+      'Generate 5 Chemistry questions for Class 9 ICSE',
+      'Create 4 Mathematics practice MCQs',
+    ];
+  }
+  if (moduleId === 'book_intelligence') {
+    return [
+      'Search my uploaded textbooks for definitions and formulas',
+      'Summarize key points from my indexed study PDF',
+    ];
+  }
+  if (moduleId === 'doubt_solver') {
+    return [
+      'Why does a sharp knife cut better than a blunt one?',
+      'Difference between Speed and Velocity',
+    ];
+  }
 
-function getStarterPromptsForLevel(level: string): string[] {
   switch (normalizeAcademicLevel(level)) {
     case '8':
       return [
-        'Explain Force and Liquid Pressure with examples',
-        'Solve: 3(x - 2) = 2x + 5',
-        'Difference between Pitch and Loudness of Sound',
+        'Solve 3x - 6 = 9',
+        'Explain Plant Cell structure with labelled diagram',
+        'Balance H2 + O2 -> H2O',
       ];
     case '9':
       return [
         'Explain Newton’s Second Law of Motion',
-        'Factorize x^2 - 7x + 12 step by step',
-        'Difference between Speed and Velocity',
+        'Solve x^2 - 7x + 12 = 0',
+        'Explain Mitochondria structure with diagram',
       ];
     case '10':
       return [
-        'Explain Refraction and Snell’s Law (Class 10 ICSE)',
-        'Find roots of 2x^2 - 5x + 2 = 0',
-        'Explain Ohm’s Law and V-I graph',
-      ];
-    case 'jee_foundation':
-      return [
-        'Explain Relative Velocity for JEE Foundation',
-        'Solve an Olympiad quadratic roots problem',
-        'How to balance redox reactions?',
+        'Explain Refraction and Snell’s Law',
+        'Solve 2x^2 - 5x + 2 = 0',
+        'Find molar mass of H2SO4',
       ];
     default:
       return [
-        'Derive electric field on axis of a charged ring',
-        'Explain King Property in Definite Integrals',
-        'Difference between Order and Molecularity in Chemistry',
+        'Solve x^2 - 5x + 6 = 0',
+        'Balance Fe + O2 -> Fe2O3',
+        'Calculate force for m = 10 kg and a = 2.5 m/s^2',
       ];
   }
 }
@@ -155,6 +220,31 @@ function formatBytesShort(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+async function runClientImageOcr(dataUrl: string): Promise<{ text: string; confidence: number }> {
+  const mod = await import('tesseract.js');
+  const createWorker = mod.createWorker || (mod as any).default?.createWorker;
+  if (typeof createWorker === 'function') {
+    const worker = await createWorker('eng');
+    try {
+      const result = await worker.recognize(dataUrl);
+      const text = (result?.data?.text || '').trim();
+      const confidence = Number(result?.data?.confidence ?? 0);
+      return { text, confidence };
+    } finally {
+      await worker.terminate();
+    }
+  }
+  const recognize = (mod as any).recognize || (mod as any).default?.recognize;
+  if (typeof recognize === 'function') {
+    const result = await recognize(dataUrl, 'eng');
+    return {
+      text: (result?.data?.text || '').trim(),
+      confidence: Number(result?.data?.confidence ?? 0),
+    };
+  }
+  return { text: '', confidence: 0 };
+}
+
 interface NexoraChatbotProps {
   onExit?: () => void;
 }
@@ -162,21 +252,61 @@ interface NexoraChatbotProps {
 export const NexoraChatbot: React.FC<NexoraChatbotProps> = ({ onExit }) => {
   const {
     user,
+    firebaseUser,
     activeClass,
     selectedSubjectId,
     setActiveView,
     pendingTutorContext,
     setPendingTutorContext,
+    indexedBooks,
+    indexedBookChunks,
+    refreshKnowledgeIndex,
+    deleteUserIndexedBook,
+    bankQuestions,
+    learningMemory,
+    recordTopicVisit,
+    toggleBookmarkQuestion,
+    recordBookAccess,
+    recordPracticeHistory,
   } = useApp();
 
+  const [activeModule, setActiveModule] = useState<NexoraModuleId>('ai_tutor');
   const [tutorMode, setTutorMode] = useState<'chat' | 'diagram'>('chat');
-  const [chatLevel, setChatLevel] = useState<string>(() => normalizeAcademicLevel(activeClass));
+  const [showBookDrawer, setShowBookDrawer] = useState(false);
+  const [chatLevel, setChatLevel] = useState<string>(() => normalizeTutorClassLevel(activeClass));
+  const [examPrep, setExamPrep] = useState<string>(() =>
+    normalizeExamPrepForClass(normalizeTutorClassLevel(activeClass), user?.targetExam)
+  );
+  const [answerMode, setAnswerMode] = useState<GeminiTutorAnswerMode>('deep');
   const [chatSubject, setChatSubject] = useState<string>(() => selectedSubjectId || 'all');
   const [chatChapter, setChatChapter] = useState<string>('');
   const [contextBanner, setContextBanner] = useState<string | null>(null);
+  const [pendingContextMeta, setPendingContextMeta] = useState<{
+    options?: string[];
+    selectedAnswer?: string;
+    correctAnswer?: string;
+  } | null>(null);
+  const [tutorBoard, setTutorBoard] = useState<GeminiTutorBoard>('ICSE');
+  const [geminiStatus, setGeminiStatus] = useState<GeminiAiStatusResponse | null>(null);
+  const [attachments, setAttachments] = useState<TutorComposerAttachment[]>([]);
+  const [showAttachMenu, setShowAttachMenu] = useState<boolean>(false);
 
   useEffect(() => {
-    setChatLevel(normalizeAcademicLevel(activeClass));
+    let cancelled = false;
+    fetchGeminiAiStatus()
+      .then((st) => {
+        if (!cancelled && isMountedRef.current) setGeminiStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const normalized = normalizeTutorClassLevel(activeClass);
+    setChatLevel(normalized);
+    setExamPrep((prev) => normalizeExamPrepForClass(normalized, prev));
   }, [activeClass]);
 
   useEffect(() => {
@@ -198,17 +328,18 @@ export const NexoraChatbot: React.FC<NexoraChatbotProps> = ({ onExit }) => {
     return [
       {
         id: 'conv-1',
-        title: `${levelLabel} AI Doubt Session`,
+        title: `${levelLabel} Intelligence Session`,
         timestamp: 'Today',
+        moduleId: 'ai_tutor',
         messages: [
           {
             id: 'm-1',
             sender: 'assistant',
-            content: `Hello ${user.name}! I am **NEXORA AI Tutor** (${levelLabel}).
-
-Ask subject questions across Mathematics, Science, English, Hindi & Computer Science, upload an **Image**, **PDF**, **Word (.docx)**, or **Study Notes (.txt/.md)** for step-by-step solutions & summaries, or switch to **AI Visual Studio** to create and edit diagrams, mind maps, posters, 3D concepts & illustrations!`,
+            moduleId: 'ai_tutor',
+            engineBadge: 'NEXORA AI Tutor',
+            content: `Hello **${user.name}**! Welcome to **NEXORA AI Tutor**.\n\nChoose your **Answer Mode** (**Fast** or **Deep**), **Class (6–12)**, **Exam Preparation**, **Board**, and **Subject** above. Ask any Mathematics, Physics, Chemistry, Biology, or school question — or attach an image or PDF anytime!`,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            suggestedFollowUps: getStarterPromptsForLevel(initLevel),
+            suggestedFollowUps: getStarterPromptsForModuleAndLevel('ai_tutor', initLevel),
           },
         ],
       },
@@ -217,17 +348,22 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
 
   const [currentConvId, setCurrentConvId] = useState<string>(conversations[0]?.id || 'conv-1');
   const [inputText, setInputText] = useState('');
-  const [selectedFile, setSelectedFile] = useState<AttachedStudyFile | null>(null);
   const [language, setLanguage] = useState<'en' | 'hi'>('en');
   const [isLoading, setIsLoading] = useState(false);
-  const [thinkingElapsedMs, setThinkingElapsedMs] = useState(0);
-  const [thinkingStage, setThinkingStage] = useState<ChatJobStage>('thinking');
-  const [streamingPreview, setStreamingPreview] = useState('');
+  const [statusLabel, setStatusLabel] = useState('Thinking...');
   const [apiError, setApiError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showMobileHistory, setShowMobileHistory] = useState(false);
   const [showDesktopHistory, setShowDesktopHistory] = useState(true);
-  const [lastFailedPayload, setLastFailedPayload] = useState<FailedPayload | null>(null);
+  const [practiceSelections, setPracticeSelections] = useState<Record<string, number>>({});
+  const [practiceChecked, setPracticeChecked] = useState<Record<string, boolean>>({});
+
+  // Book Intelligence upload state
+  const [bookTitleInput, setBookTitleInput] = useState('');
+  const [bookIngestProgress, setBookIngestProgress] = useState<BookIngestProgress | null>(null);
+  const [bookUploadError, setBookUploadError] = useState<string | null>(null);
+  const [bookUploadSuccess, setBookUploadSuccess] = useState<string | null>(null);
+
   const [chatThemeId, setChatThemeId] = useState<ChatThemeId>(() =>
     loadSavedChatTheme(user?.equippedRewards?.chatThemeKey)
   );
@@ -244,17 +380,14 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
   const [showExportMenu, setShowExportMenu] = useState<boolean>(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
-  // AI Image, Topic PDF & Visual Studio state (Generation + Editing)
+  // Local Visual Diagram & Study Guide Studio state
   const [diagramPrompt, setDiagramPrompt] = useState('');
   const [visualStyleMode, setVisualStyleMode] = useState<AiVisualStyleMode>('diagram');
-  const [visualAspectRatio, setVisualAspectRatio] = useState<AiAspectRatio>('16:9');
-  const [visualResolution, setVisualResolution] = useState<AiResolutionPreset>('1K');
-  const [visualEditPrompt, setVisualEditPrompt] = useState('');
-  const [diagramLoading, setDiagramLoading] = useState(false);
+  const [visualAspectRatio] = useState<AiAspectRatio>('16:9');
+  const [visualResolution] = useState<AiResolutionPreset>('1K');
   const [diagramError, setDiagramError] = useState<string | null>(null);
   const [diagramResult, setDiagramResult] = useState<AiDiagramResult | null>(null);
   const [generatedGallery, setGeneratedGallery] = useState<AiDiagramResult[]>([]);
-  const [topicPdfLoading, setTopicPdfLoading] = useState(false);
   const [topicPdfError, setTopicPdfError] = useState<string | null>(null);
   const [topicPdfResult, setTopicPdfResult] = useState<{
     id: string;
@@ -265,24 +398,78 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const chatInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
+  const bookFileInputRef = useRef<HTMLInputElement>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
+  const attachMenuRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
-  const inFlightRef = useRef(false);
-  const diagramInFlightRef = useRef(false);
-  const topicPdfInFlightRef = useRef(false);
-  const activeRunIdRef = useRef(0);
-  const activeAbortRef = useRef<AbortController | null>(null);
-  const activeJobIdRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
+  const inFlightSubmitRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const speechRunIdRef = useRef(0);
   const speakingContentRef = useRef<{ id: string; content: string } | null>(null);
   const lastAutoReadMsgIdRef = useRef<string | null>(null);
   const speechRecognitionRef = useRef<any>(null);
+  const handledContextIdRef = useRef<string | null>(null);
 
   const currentConv = conversations.find((c) => c.id === currentConvId) || conversations[0];
   const chatTheme = getChatThemeById(chatThemeId);
   const { tokens } = chatTheme;
+  const activeModuleMeta =
+    NEXORA_MODULES.find((m) => m.id === activeModule) || NEXORA_MODULES[0];
+  const examOptions = useMemo(() => getExamOptionsForClass(chatLevel), [chatLevel]);
+  const connectionStateLabel = useMemo(() => {
+    const svc = geminiStatus?.services?.tutor;
+    if (!svc) return 'Ready';
+    if (svc.status === 'ready') return 'Cloud AI Connected';
+    if (svc.status === 'disabled') return 'Paused by Admin';
+    if (svc.status === 'unconfigured') return 'Offline Mode Ready';
+    return svc.connectionLabel || 'Cloud + Offline Ready';
+  }, [geminiStatus]);
+  const hasProcessingAttachment = attachments.some((a) => a.status === 'processing');
+
+  // Hydrate cloud tutor conversations on sign-in
+  useEffect(() => {
+    if (!firebaseUser?.uid) return;
+    let cancelled = false;
+    fetchTutorConversationsFromFirestore(firebaseUser.uid)
+      .then((remote) => {
+        if (cancelled || !remote.length) return;
+        setConversations((prev) => {
+          const map = new Map<string, Conversation>();
+          for (const c of prev) map.set(c.id, c);
+          for (const rc of remote) {
+            if (!map.has(rc.id)) {
+              map.set(rc.id, {
+                id: rc.id,
+                title: rc.title,
+                timestamp: rc.updatedAtMs ? new Date(rc.updatedAtMs).toLocaleDateString() : 'Saved',
+                moduleId: rc.moduleId,
+                messages: (rc.messages || []).map((m) => ({
+                  id: m.id,
+                  sender: m.sender === 'user' ? 'user' : 'assistant',
+                  content: m.text,
+                  moduleId: m.moduleId,
+                  engineBadge: m.sourceBadge,
+                  timestamp: new Date(m.timestampMs).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }),
+                })),
+              });
+            }
+          }
+          return Array.from(map.values()).slice(0, 25);
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid]);
 
   const stopSpeech = () => {
     speechRunIdRef.current += 1;
@@ -290,9 +477,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
     if (isWebSpeechTtsSupported()) {
       try {
         window.speechSynthesis.cancel();
-      } catch {
-        // Ignore browser SpeechSynthesis teardown quirks
-      }
+      } catch {}
     }
     if (isMountedRef.current) {
       setSpeakingMessageId(null);
@@ -306,9 +491,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
     if (rec) {
       try {
         rec.stop();
-      } catch {
-        // Ignore stop errors if already ended
-      }
+      } catch {}
     }
     if (isMountedRef.current) {
       setIsListening(false);
@@ -316,65 +499,41 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
   };
 
   const handleToggleVoiceInput = () => {
+    if (!voiceInputSupported) {
+      setTtsNotice('Browser microphone dictation is not supported in this browser.');
+      return;
+    }
     if (isListening) {
       stopVoiceInput();
       return;
     }
-
-    const RecognitionCtor =
-      typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : null;
-
-    if (!RecognitionCtor) {
-      setTtsNotice('Voice input is not supported in this browser. Try Chrome or Edge.');
-      return;
-    }
-
-    stopSpeech();
-    setTtsNotice(null);
-
     try {
-      const recognition = new RecognitionCtor();
-      recognition.lang = language === 'hi' ? 'hi-IN' : 'en-IN';
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-      recognition.continuous = false;
-
-      recognition.onstart = () => {
-        if (isMountedRef.current) setIsListening(true);
-      };
-
-      recognition.onresult = (event: any) => {
-        const transcript = String(event?.results?.[0]?.[0]?.transcript || '').trim();
+      const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      const rec = new SR();
+      rec.lang = language === 'hi' ? 'hi-IN' : 'en-IN';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (event: any) => {
+        const transcript = event?.results?.[0]?.[0]?.transcript || '';
         if (transcript && isMountedRef.current) {
-          setInputText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
-          chatInputRef.current?.focus();
+          setInputText((prev) => (prev ? `${prev} ${transcript}` : transcript));
         }
       };
-
-      recognition.onerror = (event: any) => {
-        const errCode = String(event?.error || '');
-        if (errCode !== 'aborted' && isMountedRef.current) {
-          setTtsNotice(
-            errCode === 'not-allowed'
-              ? 'Microphone permission was denied. Allow mic access in browser settings.'
-              : 'Could not capture voice clearly. Please try again.'
-          );
+      rec.onerror = () => {
+        if (isMountedRef.current) {
+          setIsListening(false);
+          setTtsNotice('Could not capture voice input. Please type your question.');
         }
       };
-
-      recognition.onend = () => {
-        speechRecognitionRef.current = null;
+      rec.onend = () => {
         if (isMountedRef.current) setIsListening(false);
       };
-
-      speechRecognitionRef.current = recognition;
-      recognition.start();
+      speechRecognitionRef.current = rec;
+      setIsListening(true);
+      rec.start();
     } catch {
-      speechRecognitionRef.current = null;
       setIsListening(false);
-      setTtsNotice('Unable to start microphone voice input in this browser.');
+      setTtsNotice('Microphone permission was denied or unavailable.');
     }
   };
 
@@ -404,9 +563,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
 
     try {
       window.speechSynthesis.cancel();
-    } catch {
-      // Ignore cancel errors before speaking
-    }
+    } catch {}
 
     const langTag = resolveSpeechLangTag(language, spokenText);
     const availableVoices = window.speechSynthesis.getVoices?.() || [];
@@ -427,9 +584,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
       if (chosenVoice) {
         try {
           utter.voice = chosenVoice;
-        } catch {
-          // Fallback cleanly to default voice when browser rejects custom voice object
-        }
+        } catch {}
       }
 
       utter.onend = () => {
@@ -439,19 +594,11 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
 
       utter.onerror = (event: SpeechSynthesisErrorEvent) => {
         if (!isMountedRef.current || speechRunIdRef.current !== runId) return;
-        if (event?.error === 'canceled' || event?.error === 'interrupted') {
-          return;
-        }
+        if (event?.error === 'canceled' || event?.error === 'interrupted') return;
         speakingContentRef.current = null;
         setSpeakingMessageId(null);
         setSpeechState('idle');
-        if (
-          event?.error === 'synthesis-failed' ||
-          event?.error === 'synthesis-unavailable' ||
-          event?.error === 'audio-hardware'
-        ) {
-          setTtsNotice('Voice playback is unavailable on this device (no system speech voice detected).');
-        }
+        setTtsNotice('Voice playback is unavailable on this device.');
       };
 
       try {
@@ -518,26 +665,27 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
   useEffect(() => {
     const handleSyncTheme = (e: Event) => {
       const detail = (e as CustomEvent<{ themeId?: ChatThemeId }>).detail;
-      if (detail?.themeId) {
-        setChatThemeId(detail.themeId);
-      } else {
-        setChatThemeId(loadSavedChatTheme(user?.equippedRewards?.chatThemeKey));
-      }
+      if (detail?.themeId) setChatThemeId(detail.themeId);
+      else setChatThemeId(loadSavedChatTheme(user?.equippedRewards?.chatThemeKey));
     };
     window.addEventListener(CHAT_THEME_CHANGE_EVENT, handleSyncTheme);
     return () => window.removeEventListener(CHAT_THEME_CHANGE_EVENT, handleSyncTheme);
   }, [user?.equippedRewards?.chatThemeKey]);
 
   useEffect(() => {
-    if (!showExportMenu) return;
+    if (!showExportMenu && !showAttachMenu) return;
     const handleOutside = (e: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+      if (showExportMenu && exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
         setShowExportMenu(false);
+      }
+      if (showAttachMenu && attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
+        setShowAttachMenu(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowExportMenu(false);
+        setShowAttachMenu(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -546,14 +694,13 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [showExportMenu]);
+  }, [showExportMenu, showAttachMenu]);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      activeRunIdRef.current += 1;
-      activeAbortRef.current?.abort();
+      abortControllerRef.current?.abort();
       speechRunIdRef.current += 1;
       try {
         speechRecognitionRef.current?.abort?.();
@@ -583,24 +730,9 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
   }, [autoReadEnabled, isLoading, currentConv?.messages]);
 
   useEffect(() => {
-    if (!isLoading) {
-      setThinkingElapsedMs(0);
-      return;
-    }
-    const startedAt = Date.now();
-    setThinkingElapsedMs(0);
-    const intervalId = window.setInterval(() => {
-      setThinkingElapsedMs(Date.now() - startedAt);
-    }, 1000);
-    return () => window.clearInterval(intervalId);
-  }, [isLoading]);
-
-  useEffect(() => {
     try {
       localStorage.setItem('nexora_conversations', JSON.stringify(conversations.slice(0, 20)));
-    } catch {
-      // Ignore storage quota errors if files were attached
-    }
+    } catch {}
   }, [conversations]);
 
   useEffect(() => {
@@ -608,139 +740,833 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
     if (el) {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     }
-  }, [currentConv?.messages, isLoading, streamingPreview]);
+  }, [currentConv?.messages, isLoading]);
 
+  // Auto-resize composer textarea cleanly
   useEffect(() => {
-    if (!pendingTutorContext) return;
-    setTutorMode('chat');
-    if (pendingTutorContext.classLevel) {
-      setChatLevel(normalizeAcademicLevel(pendingTutorContext.classLevel));
-    }
-    if (pendingTutorContext.subjectId) {
-      setChatSubject(pendingTutorContext.subjectId);
-    }
-    if (pendingTutorContext.chapterTitle) {
-      setChatChapter(pendingTutorContext.chapterTitle);
-    }
-    setInputText(pendingTutorContext.prompt);
-    setContextBanner(
-      pendingTutorContext.chapterTitle
-        ? `Context loaded from ${pendingTutorContext.chapterTitle} — press Send or edit your question`
-        : 'Question context loaded — press Send or edit before asking'
-    );
-    setPendingTutorContext(null);
-    window.setTimeout(() => {
-      chatInputRef.current?.focus();
-    }, 60);
-  }, [pendingTutorContext, setPendingTutorContext]);
+    const ta = chatInputRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    const nextH = Math.min(140, Math.max(40, ta.scrollHeight));
+    ta.style.height = `${nextH}px`;
+  }, [inputText]);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const isImage = file.type.startsWith('image/');
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-    const isDocx =
-      file.type.includes('wordprocessingml') || file.name.toLowerCase().endsWith('.docx');
-    const isText =
-      file.type.startsWith('text/') ||
-      /\.(txt|md|csv|json)$/i.test(file.name);
-
-    if (!isImage && !isPdf && !isDocx && !isText) {
-      setApiError('Supported attachments: Images (PNG/JPG/WEBP), PDF (.pdf), Word (.docx), or Notes (.txt, .md, .csv).');
-      e.target.value = '';
-      return;
-    }
-
-    if (file.size > 7.5 * 1024 * 1024) {
-      setApiError('Please choose a file smaller than 7.5 MB for AI analysis.');
-      e.target.value = '';
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
-      setSelectedFile({
-        name: file.name,
-        mimeType: file.type || (isPdf ? 'application/pdf' : 'text/plain'),
-        sizeLabel: formatBytesShort(file.size),
-        dataUrl,
-        isImage,
-      });
-      setApiError(null);
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+  const handleStopGenerating = () => {
+    abortControllerRef.current?.abort();
   };
 
-  const handleStopThinking = () => {
-    activeRunIdRef.current += 1;
-    if (activeAbortRef.current) {
-      activeAbortRef.current.abort();
-      activeAbortRef.current = null;
+  // Core unified sendMessage function with multi-attachment support, AbortController, and honest fallback
+  const sendMessage = async (
+    textToSend?: string,
+    overrideOpts?: {
+      moduleId?: NexoraModuleId;
+      subjectId?: string;
+      chapterTitle?: string;
+      classLevel?: string;
+      options?: string[];
+      selectedAnswer?: string;
+      correctAnswer?: string;
+      skipFileClear?: boolean;
+      forceLocal?: boolean;
+      replaceAssistantMessageId?: string;
+      skipAppendUserMessage?: boolean;
+      attachmentsOverride?: GeminiTutorAttachment[];
     }
-    const jobIdToCancel = activeJobIdRef.current;
-    activeJobIdRef.current = null;
-    if (jobIdToCancel) {
-      void getOptionalFirebaseAuthHeaders()
-        .then((headers) =>
-          fetch(`/api/chat/jobs/${encodeURIComponent(jobIdToCancel)}/cancel`, {
-            method: 'POST',
-            headers,
-            keepalive: true,
-          })
-        )
-        .catch(() => {});
-    }
-    inFlightRef.current = false;
-    setIsLoading(false);
-    setThinkingElapsedMs(0);
-    setThinkingStage('thinking');
-    setStreamingPreview('');
+  ) => {
+    if (inFlightSubmitRef.current) return;
+
+    stopSpeech();
+    stopVoiceInput();
     setApiError(null);
-    setLastFailedPayload(null);
+    setShowAttachMenu(false);
+
+    const rawText = (textToSend ?? inputText).trim();
+    const activeAttachments = overrideOpts?.skipFileClear
+      ? []
+      : attachments.filter((a) => a.status !== 'error');
+
+    if (activeAttachments.some((a) => a.status === 'processing')) {
+      setApiError('Please wait a moment while your attached files finish processing.');
+      return;
+    }
+
+    if (!rawText && activeAttachments.length === 0 && !overrideOpts?.attachmentsOverride?.length) {
+      return;
+    }
+
+    inFlightSubmitRef.current = true;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const moduleToUse = overrideOpts?.moduleId || activeModule;
+    const subjectToUse = overrideOpts?.subjectId || chatSubject;
+    const chapterToUse = overrideOpts?.chapterTitle ?? chatChapter;
+    const levelToUse = normalizeTutorClassLevel(overrideOpts?.classLevel || chatLevel);
+    const examToUse = normalizeExamPrepForClass(levelToUse, examPrep);
+    const modeToUse = normalizeTutorAnswerMode(answerMode);
+    const tryGeminiCloud =
+      !overrideOpts?.forceLocal &&
+      geminiStatus?.services?.tutor?.status !== 'disabled' &&
+      geminiStatus?.services?.tutor?.status !== 'unconfigured';
+
+    setTutorMode('chat');
+    setIsLoading(true);
+    setStatusLabel(
+      modeToUse === 'fast'
+        ? 'Generating fast answer...'
+        : 'Preparing deep step-by-step explanation...'
+    );
+
+    const firstImg = activeAttachments.find((a) => a.kind === 'image');
+    const firstDoc = activeAttachments.find((a) => a.kind !== 'image');
+
+    const userDisplayText =
+      rawText ||
+      (firstImg && activeAttachments.length > 1
+        ? `Analyze ${activeAttachments.length} attached files (${activeAttachments.map((a) => a.name).join(', ')})`
+        : firstImg
+          ? `Analyze uploaded image: ${firstImg.name}`
+          : firstDoc
+            ? `Analyze attached document: ${firstDoc.name}`
+            : 'Ask about attached study files');
+
+    const attachedImageUrls = activeAttachments
+      .filter((a) => a.kind === 'image' && a.dataUrl)
+      .map((a) => a.dataUrl as string);
+    const attachedDocNames = activeAttachments
+      .filter((a) => a.kind !== 'image')
+      .map((a) => a.name);
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      sender: 'user',
+      content: userDisplayText,
+      imageUrl: attachedImageUrls[0],
+      attachedImages: attachedImageUrls.length > 0 ? attachedImageUrls : undefined,
+      attachedFileNames: attachedDocNames.length > 0 ? attachedDocNames : undefined,
+      moduleId: moduleToUse,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+
+    const targetConvId = currentConv.id;
+    const priorHistory = currentConv.messages
+      .filter(
+        (m) =>
+          !m.isError &&
+          m.content.trim().length > 0 &&
+          m.id !== overrideOpts?.replaceAssistantMessageId
+      )
+      .slice(-8)
+      .map((m) => ({
+        role: (m.sender === 'user' ? 'user' : 'model') as 'user' | 'model',
+        text: m.content.slice(0, 2000),
+      }));
+
+    if (!overrideOpts?.forceLocal && !overrideOpts?.skipAppendUserMessage) {
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== targetConvId) return c;
+          const shouldRetitle = c.messages.length <= 1;
+          return {
+            ...c,
+            moduleId: moduleToUse,
+            title: shouldRetitle ? userDisplayText.slice(0, 42) : c.title,
+            timestamp: 'Just now',
+            messages: [...c.messages, userMsg],
+          };
+        })
+      );
+    }
+
+    if (!textToSend) {
+      setInputText('');
+    }
+    if (activeAttachments.length > 0 && !overrideOpts?.skipFileClear) {
+      setAttachments([]);
+    }
+
+    const commitAssistantMessage = (assistantMsg: ChatMessage, syncCloud = true) => {
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== targetConvId) return c;
+          const nextMessages = overrideOpts?.replaceAssistantMessageId
+            ? c.messages.map((m) =>
+                m.id === overrideOpts.replaceAssistantMessageId ? assistantMsg : m
+              )
+            : [...c.messages, assistantMsg];
+
+          const updatedConv: Conversation = {
+            ...c,
+            moduleId: assistantMsg.moduleId || moduleToUse,
+            timestamp: 'Just now',
+            messages: nextMessages,
+          };
+          if (syncCloud && firebaseUser?.uid && !assistantMsg.isError) {
+            void saveTutorConversationToFirestore(firebaseUser.uid, {
+              id: updatedConv.id,
+              title: updatedConv.title,
+              moduleId: updatedConv.moduleId || moduleToUse,
+              subjectId: subjectToUse !== 'all' ? subjectToUse : undefined,
+              classLevel: levelToUse,
+              chapterTitle: chapterToUse || undefined,
+              messages: updatedConv.messages.map((m) => ({
+                id: m.id,
+                sender: m.sender === 'user' ? 'user' : 'ai',
+                text: m.content,
+                moduleId: m.moduleId,
+                sourceBadge: m.engineBadge,
+                timestampMs: Date.now(),
+              })),
+              updatedAtMs: Date.now(),
+            }).catch(() => {});
+          }
+          return updatedConv;
+        })
+      );
+    };
+
+    try {
+      let cloudError: GeminiClientApiError | Error | null = null;
+
+      if (tryGeminiCloud) {
+        const attachmentPayloads =
+          overrideOpts?.attachmentsOverride && overrideOpts.attachmentsOverride.length > 0
+            ? overrideOpts.attachmentsOverride
+            : buildGeminiTutorAttachmentsPayload(activeAttachments);
+
+        const activeBotMsgId =
+          overrideOpts?.replaceAssistantMessageId || `bot-${Date.now()}`;
+        const engineBadgeText = `Class ${levelToUse} • ${tutorBoard} • ${examToUse} • ${modeToUse === 'fast' ? 'Fast Answer' : 'Deep Answer'}`;
+        const followUpsList = getStarterPromptsForModuleAndLevel(moduleToUse, levelToUse).slice(0, 3);
+        let botMessageInserted = false;
+        let latestStreamText = '';
+
+        const upsertStreamingBotMessage = (contentText: string) => {
+          botMessageInserted = true;
+          latestStreamText = contentText;
+          const partialMsg: ChatMessage = {
+            id: activeBotMsgId,
+            sender: 'assistant',
+            content: contentText,
+            moduleId: moduleToUse,
+            engineBadge: engineBadgeText,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          };
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== targetConvId) return c;
+              const alreadyExists = c.messages.some((m) => m.id === activeBotMsgId);
+              const nextMessages = alreadyExists
+                ? c.messages.map((m) => (m.id === activeBotMsgId ? { ...m, ...partialMsg } : m))
+                : [...c.messages, partialMsg];
+              return {
+                ...c,
+                moduleId: moduleToUse,
+                timestamp: 'Just now',
+                messages: nextMessages,
+              };
+            })
+          );
+        };
+
+        const finalizeStreamedMessage = (finalContent: string) => {
+          const finalMsg: ChatMessage = {
+            id: activeBotMsgId,
+            sender: 'assistant',
+            content: finalContent,
+            moduleId: moduleToUse,
+            engineBadge: engineBadgeText,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            suggestedFollowUps: followUpsList,
+          };
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== targetConvId) return c;
+              const alreadyExists = c.messages.some((m) => m.id === activeBotMsgId);
+              const nextMessages = alreadyExists
+                ? c.messages.map((m) => (m.id === activeBotMsgId ? finalMsg : m))
+                : [...c.messages, finalMsg];
+              const updatedConv: Conversation = {
+                ...c,
+                moduleId: moduleToUse,
+                timestamp: 'Just now',
+                messages: nextMessages,
+              };
+              if (firebaseUser?.uid) {
+                void saveTutorConversationToFirestore(firebaseUser.uid, {
+                  id: updatedConv.id,
+                  title: updatedConv.title,
+                  moduleId: updatedConv.moduleId || moduleToUse,
+                  subjectId: subjectToUse !== 'all' ? subjectToUse : undefined,
+                  classLevel: levelToUse,
+                  chapterTitle: chapterToUse || undefined,
+                  messages: updatedConv.messages.map((m) => ({
+                    id: m.id,
+                    sender: m.sender === 'user' ? 'user' : 'ai',
+                    text: m.content,
+                    moduleId: m.moduleId,
+                    sourceBadge: m.engineBadge,
+                    timestampMs: Date.now(),
+                  })),
+                  updatedAtMs: Date.now(),
+                }).catch(() => {});
+              }
+              return updatedConv;
+            })
+          );
+        };
+
+        const requestPayload = {
+          prompt: userDisplayText,
+          classLevel: levelToUse,
+          board: tutorBoard,
+          examPrep: examToUse,
+          subjectId: subjectToUse !== 'all' ? subjectToUse : undefined,
+          chapterTitle: chapterToUse || undefined,
+          mode: 'tutor' as const,
+          answerMode: modeToUse,
+          language,
+          history: priorHistory,
+          attachment: attachmentPayloads[0],
+          attachments: attachmentPayloads,
+        };
+
+        try {
+          const geminiRes = await streamGeminiTutor(requestPayload, {
+            signal: controller.signal,
+            onMeta: () => {
+              if (isMountedRef.current) {
+                setStatusLabel(
+                  modeToUse === 'fast'
+                    ? 'Streaming fast answer...'
+                    : 'Streaming detailed explanation...'
+                );
+              }
+            },
+            onChunk: (_delta, accumulated) => {
+              if (isMountedRef.current) {
+                upsertStreamingBotMessage(accumulated);
+              }
+            },
+          });
+
+          finalizeStreamedMessage(geminiRes.answer);
+
+          if (subjectToUse && subjectToUse !== 'all') {
+            recordTopicVisit(subjectToUse, chapterToUse || undefined);
+          }
+          setPendingContextMeta(null);
+          void fetchGeminiAiStatus()
+            .then((st) => {
+              if (isMountedRef.current) setGeminiStatus(st);
+            })
+            .catch(() => {});
+          return;
+        } catch (err: any) {
+          if (err instanceof GeminiClientApiError && err.errorCode === 'USER_ABORTED') {
+            if (botMessageInserted && latestStreamText.trim()) {
+              finalizeStreamedMessage(latestStreamText.trim());
+            }
+            setApiError('Response generation stopped.');
+            return;
+          }
+          if (!botMessageInserted && err instanceof GeminiClientApiError && err.errorCode === 'CONNECTIVITY_ERROR') {
+            try {
+              const fallbackJson = await askGeminiTutor(requestPayload, { signal: controller.signal });
+              finalizeStreamedMessage(fallbackJson.answer);
+              if (subjectToUse && subjectToUse !== 'all') {
+                recordTopicVisit(subjectToUse, chapterToUse || undefined);
+              }
+              setPendingContextMeta(null);
+              return;
+            } catch (retryErr: any) {
+              if (retryErr instanceof GeminiClientApiError && retryErr.errorCode === 'USER_ABORTED') {
+                setApiError('Response generation stopped.');
+                return;
+              }
+              cloudError = retryErr instanceof Error ? retryErr : new Error(String(retryErr || 'Cloud AI failed'));
+            }
+          } else {
+            cloudError = err instanceof Error ? err : new Error(String(err || 'Cloud AI failed'));
+          }
+          void fetchGeminiAiStatus()
+            .then((st) => {
+              if (isMountedRef.current) setGeminiStatus(st);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      let ocrTextExtracted: string | undefined;
+      let ocrNotice: string | undefined;
+
+      if (firstImg?.dataUrl) {
+        try {
+          const ocrRes = await runClientImageOcr(firstImg.dataUrl);
+          if (ocrRes.text.replace(/\s+/g, '').length < 3 || ocrRes.confidence < 25) {
+            ocrNotice = UNCLEAR_IMAGE_OCR_MESSAGE;
+          } else {
+            ocrTextExtracted = ocrRes.text;
+          }
+        } catch {
+          ocrNotice = UNCLEAR_IMAGE_OCR_MESSAGE;
+        }
+      }
+
+      if (ocrNotice && !rawText) {
+        commitAssistantMessage(
+          {
+            id: `bot-${Date.now()}`,
+            sender: 'assistant',
+            content: ocrNotice,
+            moduleId: 'image_pro',
+            engineBadge: 'Image Text Check',
+            isError: true,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+          false
+        );
+        return;
+      }
+
+      const combinedPrompt = ocrTextExtracted
+        ? `${rawText ? rawText + '\n\n' : ''}OCR Extracted Text:\n${ocrTextExtracted}`
+        : userDisplayText;
+
+      const engineRes = runNexoraIntelligenceEngine({
+        prompt: combinedPrompt,
+        moduleId: moduleToUse,
+        subjectId: (subjectToUse as SubjectId | 'all') || 'all',
+        chapterTitle: chapterToUse || undefined,
+        classLevel: levelToUse,
+        answerMode: modeToUse,
+        books: indexedBooks,
+        bookChunks: indexedBookChunks,
+        extraQuestions: bankQuestions,
+        ocrText: ocrTextExtracted,
+        options: overrideOpts?.options ?? pendingContextMeta?.options,
+        selectedAnswer: overrideOpts?.selectedAnswer ?? pendingContextMeta?.selectedAnswer,
+        correctAnswer: overrideOpts?.correctAnswer ?? pendingContextMeta?.correctAnswer,
+      });
+
+      const honestCloudErrorText = cloudError
+        ? cloudError.message
+        : 'AI Tutor could not reach the cloud service right now. Please try again in a moment.';
+
+      const responseContent = engineRes.foundReliableSource
+        ? ocrNotice
+          ? `${ocrNotice}\n\n${engineRes.answer}`
+          : engineRes.answer
+        : honestCloudErrorText;
+
+      const assistantMsg: ChatMessage = {
+        id: `bot-${Date.now()}`,
+        sender: 'assistant',
+        content: responseContent,
+        moduleId: engineRes.moduleUsed,
+        engineBadge: engineRes.foundReliableSource
+          ? `Offline Solver • Class ${levelToUse} • ${modeToUse === 'fast' ? 'Fast Answer' : 'Deep Answer'}`
+          : 'Tutor Notice',
+        isError: !engineRes.foundReliableSource,
+        svgDiagram: engineRes.svgDiagram,
+        diagramTitle: engineRes.diagramTitle,
+        citations: engineRes.citations,
+        practiceQuestions: engineRes.practiceQuestions,
+        suggestedFollowUps: engineRes.followUpSuggestions,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+
+      commitAssistantMessage(assistantMsg, engineRes.foundReliableSource);
+
+      if (subjectToUse && subjectToUse !== 'all') {
+        recordTopicVisit(subjectToUse, chapterToUse || undefined);
+      }
+      if (engineRes.citations?.length) {
+        const firstBookCit = engineRes.citations.find((c) => c.bookTitle);
+        if (firstBookCit?.bookTitle) {
+          const matchedBook = indexedBooks.find((b) => b.title === firstBookCit.bookTitle);
+          if (matchedBook) {
+            recordBookAccess(matchedBook.id, matchedBook.title, firstBookCit.pageNumber ?? null);
+          }
+        }
+      }
+      setPendingContextMeta(null);
+    } catch {
+      setApiError('Unable to complete your question right now. Please try again.');
+    } finally {
+      abortControllerRef.current = null;
+      inFlightSubmitRef.current = false;
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
+    }
+  };
+
+  const handleRegenerateResponse = (assistantMsgId: string) => {
+    if (isLoading || inFlightSubmitRef.current) return;
+    const msgs = currentConv.messages;
+    const idx = msgs.findIndex((m) => m.id === assistantMsgId);
+    if (idx <= 0) return;
+
+    let userPromptMsg: ChatMessage | undefined;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (msgs[i].sender === 'user') {
+        userPromptMsg = msgs[i];
+        break;
+      }
+    }
+    if (!userPromptMsg) return;
+
+    const imageOverrides: GeminiTutorAttachment[] = (
+      userPromptMsg.attachedImages?.length
+        ? userPromptMsg.attachedImages
+        : userPromptMsg.imageUrl
+          ? [userPromptMsg.imageUrl]
+          : []
+    )
+      .map((url, idxImg): GeminiTutorAttachment | null => {
+        const b64 = extractBase64FromDataUrl(url);
+        const mimeMatch = url.match(/^data:([^;]+);/);
+        return b64
+          ? {
+              mimeType: mimeMatch ? mimeMatch[1] : 'image/png',
+              dataBase64: b64,
+              fileName: `attachment-${idxImg + 1}.png`,
+            }
+          : null;
+      })
+      .filter((x): x is GeminiTutorAttachment => x !== null);
+
+    void sendMessage(userPromptMsg.content, {
+      replaceAssistantMessageId: assistantMsgId,
+      skipAppendUserMessage: true,
+      skipFileClear: true,
+      attachmentsOverride: imageOverrides.length > 0 ? imageOverrides : undefined,
+    });
+  };
+
+  // Context handoff consumer (supports autoSend + module selection + question context)
+  useEffect(() => {
+    if (!pendingTutorContext) return;
+    if (handledContextIdRef.current === pendingTutorContext.id) return;
+    handledContextIdRef.current = pendingTutorContext.id;
+
+    setTutorMode('chat');
+    setShowBookDrawer(false);
+    const nextModule: NexoraModuleId = pendingTutorContext.module || 'ai_tutor';
+    setActiveModule(nextModule);
+
+    const nextLevel = pendingTutorContext.classLevel
+      ? normalizeAcademicLevel(pendingTutorContext.classLevel)
+      : chatLevel;
+    const nextSubject = pendingTutorContext.subjectId || chatSubject;
+    const nextChapter = pendingTutorContext.chapterTitle || '';
+
+    setChatLevel(nextLevel);
+    if (pendingTutorContext.subjectId) setChatSubject(pendingTutorContext.subjectId);
+    if (pendingTutorContext.chapterTitle) setChatChapter(pendingTutorContext.chapterTitle);
+
+    const qMeta =
+      pendingTutorContext.options ||
+      pendingTutorContext.selectedAnswer ||
+      pendingTutorContext.correctAnswer
+        ? {
+            options: pendingTutorContext.options,
+            selectedAnswer: pendingTutorContext.selectedAnswer,
+            correctAnswer: pendingTutorContext.correctAnswer,
+          }
+        : null;
+    setPendingContextMeta(qMeta);
+
+    const bannerLabel = pendingTutorContext.chapterTitle
+      ? `Context loaded from ${pendingTutorContext.chapterTitle}`
+      : 'Question context loaded';
+    setContextBanner(
+      pendingTutorContext.autoSend
+        ? `${bannerLabel} — solved automatically below`
+        : `${bannerLabel} — press Send or edit your question`
+    );
+
+    const promptVal = pendingTutorContext.questionText || pendingTutorContext.prompt;
+    const shouldAuto = Boolean(pendingTutorContext.autoSend);
+    setPendingTutorContext(null);
+
+    if (shouldAuto && promptVal.trim()) {
+      void sendMessage(pendingTutorContext.prompt || promptVal, {
+        moduleId: nextModule,
+        subjectId: nextSubject,
+        chapterTitle: nextChapter,
+        classLevel: nextLevel,
+        options: qMeta?.options,
+        selectedAnswer: qMeta?.selectedAnswer,
+        correctAnswer: qMeta?.correctAnswer,
+        skipFileClear: true,
+      });
+    } else {
+      setInputText(pendingTutorContext.prompt);
+      window.setTimeout(() => {
+        chatInputRef.current?.focus();
+      }, 60);
+    }
+  }, [pendingTutorContext]);
+
+  const handleBookFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBookUploadError(null);
+    setBookUploadSuccess(null);
+
+    try {
+      const result = await ingestDocumentFileInChunks(
+        file,
+        {
+          title: bookTitleInput.trim() || undefined,
+          classLevel: chatLevel,
+          subjectId: (chatSubject === 'all' ? 'general' : chatSubject) as SubjectId | 'general',
+          board: chatLevel.startsWith('jee') ? 'JEE' : 'ICSE',
+          sourceType: 'user_local',
+          uploadedByUid: firebaseUser?.uid,
+        },
+        (progress) => {
+          if (isMountedRef.current) setBookIngestProgress(progress);
+        }
+      );
+
+      await saveIndexedBook(result.metadata, result.chunks);
+      await refreshKnowledgeIndex();
+      recordBookAccess(result.metadata.id, result.metadata.title, 1);
+
+      if (isMountedRef.current) {
+        setBookTitleInput('');
+        setBookIngestProgress(null);
+        setBookUploadSuccess(
+          `Indexed "${result.metadata.title}" (${result.metadata.totalPages} pages, ${result.metadata.chunkCount} searchable chunks).`
+        );
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setBookIngestProgress(null);
+        setBookUploadError(
+          err?.message ||
+            'Could not read text from this document. If this is an encrypted or scanned image-only PDF, try a selectable-text PDF or upload pages in Image Pro.'
+        );
+      }
+    }
+  };
+
+  const handleRemoveAttachment = (attId: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== attId));
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pickedFiles = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    setShowAttachMenu(false);
+    if (pickedFiles.length === 0) return;
+
+    setApiError(null);
+    const remainingSlots = Math.max(0, MAX_TUTOR_ATTACHMENTS - attachments.length);
+    if (remainingSlots === 0) {
+      setApiError(`You can attach up to ${MAX_TUTOR_ATTACHMENTS} files per message.`);
+      return;
+    }
+
+    const filesToProcess = pickedFiles.slice(0, remainingSlots);
+    if (pickedFiles.length > remainingSlots) {
+      setApiError(
+        `Only the first ${remainingSlots} file(s) were added (max ${MAX_TUTOR_ATTACHMENTS} attachments).`
+      );
+    }
+
+    for (const file of filesToProcess) {
+      const check = validateTutorAttachmentFile({
+        name: file.name,
+        type: file.type,
+        size: file.size,
+      });
+
+      if (!check.ok || !check.kind || !check.mimeType) {
+        setApiError(check.error || 'Unsupported attachment.');
+        continue;
+      }
+
+      const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const initialItem: TutorComposerAttachment = {
+        id: attId,
+        name: file.name,
+        kind: check.kind,
+        mimeType: check.mimeType,
+        sizeBytes: file.size,
+        sizeLabel: formatTutorAttachmentSize(file.size),
+        dataBase64: '',
+        status: 'processing',
+        statusDetail: check.kind === 'image' ? 'Loading image...' : 'Reading document...',
+      };
+
+      setAttachments((prev) => [...prev, initialItem]);
+
+      if (check.kind === 'image') {
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          const dataUrl = typeof event.target?.result === 'string' ? event.target.result : '';
+          const b64 = extractBase64FromDataUrl(dataUrl);
+          if (!isMountedRef.current) return;
+          setAttachments((prev) =>
+            prev.map((item) =>
+              item.id === attId
+                ? {
+                    ...item,
+                    dataUrl,
+                    dataBase64: b64,
+                    status: b64 ? 'ready' : 'error',
+                    statusDetail: b64 ? 'Ready' : 'Failed to decode image',
+                  }
+                : item
+            )
+          );
+        };
+        reader.onerror = () => {
+          if (!isMountedRef.current) return;
+          setAttachments((prev) =>
+            prev.map((item) =>
+              item.id === attId
+                ? { ...item, status: 'error', statusDetail: 'Read error' }
+                : item
+            )
+          );
+        };
+        reader.readAsDataURL(file);
+        continue;
+      }
+
+      // PDF or Text Document: read base64 (if <= 5 MB) + parse searchable chunks locally
+      const readDocBase64 = (): Promise<string> =>
+        file.size <= 5 * 1024 * 1024
+          ? new Promise((resolve) => {
+              const docReader = new FileReader();
+              docReader.onload = () => {
+                const resStr = typeof docReader.result === 'string' ? docReader.result : '';
+                resolve(extractBase64FromDataUrl(resStr));
+              };
+              docReader.onerror = () => resolve('');
+              docReader.readAsDataURL(file);
+            })
+          : Promise.resolve('');
+
+      void (async () => {
+        try {
+          const [b64, result] = await Promise.all([
+            readDocBase64(),
+            ingestDocumentFileInChunks(file, {
+              classLevel: chatLevel,
+              subjectId: (chatSubject === 'all' ? 'general' : chatSubject) as
+                | SubjectId
+                | 'general',
+              board: tutorBoard === 'JEE' ? 'JEE' : 'ICSE',
+              sourceType: 'user_local',
+              uploadedByUid: firebaseUser?.uid,
+            }),
+          ]);
+          await saveIndexedBook(result.metadata, result.chunks).catch(() => {});
+          await refreshKnowledgeIndex().catch(() => {});
+          recordBookAccess(result.metadata.id, result.metadata.title, 1);
+
+          const previewSnippet = result.chunks
+            .slice(0, 6)
+            .map((ch) => ch.text)
+            .join('\n')
+            .slice(0, 9000);
+
+          if (!isMountedRef.current) return;
+          setAttachments((prev) =>
+            prev.map((item) =>
+              item.id === attId
+                ? {
+                    ...item,
+                    dataBase64: b64,
+                    extractedText: previewSnippet,
+                    status: b64 || previewSnippet ? 'ready' : 'error',
+                    statusDetail: `${result.metadata.totalPages}p indexed`,
+                  }
+                : item
+            )
+          );
+        } catch (err: any) {
+          const b64Fallback = await readDocBase64();
+          if (!isMountedRef.current) return;
+          if (b64Fallback) {
+            setAttachments((prev) =>
+              prev.map((item) =>
+                item.id === attId
+                  ? {
+                      ...item,
+                      dataBase64: b64Fallback,
+                      status: 'ready',
+                      statusDetail: 'Attached for Cloud AI',
+                    }
+                  : item
+              )
+            );
+          } else {
+            setAttachments((prev) =>
+              prev.map((item) =>
+                item.id === attId
+                  ? {
+                      ...item,
+                      status: 'error',
+                      statusDetail: err?.message || 'Unable to parse document',
+                    }
+                  : item
+              )
+            );
+          }
+        }
+      })();
+    }
   };
 
   const handleNewChat = () => {
     stopSpeech();
-    if (isLoading || inFlightRef.current) {
-      handleStopThinking();
-    }
     const levelLabel = formatAcademicLevelLabel(chatLevel);
     const newConv: Conversation = {
       id: `conv-${Date.now()}`,
-      title: `${levelLabel} Discussion`,
+      title: `${levelLabel} • ${activeModuleMeta.shortName}`,
       timestamp: 'Just now',
+      moduleId: activeModule,
       messages: [
         {
           id: `m-${Date.now()}`,
           sender: 'assistant',
-          content: `New **${levelLabel}** study session started! Ask any concept, solve numerical problems, or upload an image, PDF, or study notes file.`,
+          moduleId: activeModule,
+          engineBadge: activeModuleMeta.name,
+          content: `New **${activeModuleMeta.name}** session ready for **${levelLabel}**. Ask a question, upload a textbook/PDF into Book Intelligence, or attach an image for OCR solving.`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          suggestedFollowUps: getStarterPromptsForLevel(chatLevel),
+          suggestedFollowUps: getStarterPromptsForModuleAndLevel(activeModule, chatLevel),
         },
       ],
     };
     setConversations((prev) => [newConv, ...prev]);
     setCurrentConvId(newConv.id);
     setApiError(null);
-    setLastFailedPayload(null);
     setShowMobileHistory(false);
   };
 
   const handleClearCurrentChat = () => {
     stopSpeech();
-    if (isLoading || inFlightRef.current) {
-      handleStopThinking();
-    }
     const levelLabel = formatAcademicLevelLabel(chatLevel);
     const freshAssistantMsg: ChatMessage = {
       id: `m-${Date.now()}`,
       sender: 'assistant',
-      content: `Chat cleared for **${levelLabel}**. Ask your next question anytime!`,
+      moduleId: activeModule,
+      engineBadge: activeModuleMeta.name,
+      content: `Cleared session for **${activeModuleMeta.name} (${levelLabel})**. Ready for your next question!`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      suggestedFollowUps: getStarterPromptsForLevel(chatLevel),
+      suggestedFollowUps: getStarterPromptsForModuleAndLevel(activeModule, chatLevel),
     };
     setConversations((prev) =>
       prev.map((c) =>
@@ -750,16 +1576,13 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
       )
     );
     setApiError(null);
-    setLastFailedPayload(null);
   };
 
   const deleteConversation = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (currentConvId === id) {
-      stopSpeech();
-      if (isLoading || inFlightRef.current) {
-        handleStopThinking();
-      }
+    if (currentConvId === id) stopSpeech();
+    if (firebaseUser?.uid) {
+      void deleteTutorConversationFromFirestore(firebaseUser.uid, id).catch(() => {});
     }
     if (conversations.length <= 1) {
       handleNewChat();
@@ -772,730 +1595,89 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
     }
   };
 
-  const waitForPollOrOnline = (delayMs: number, signal: AbortSignal): Promise<void> => {
-    if (signal.aborted) {
-      return Promise.reject(new DOMException('Cancelled', 'AbortError'));
-    }
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        window.clearTimeout(timer);
-        window.removeEventListener('online', onOnline);
-        signal.removeEventListener('abort', onAbort);
-      };
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve();
-      };
-      const onOnline = () => finish();
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(new DOMException('Cancelled', 'AbortError'));
-      };
-      const timer = window.setTimeout(finish, delayMs);
-      window.addEventListener('online', onOnline, { once: true });
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-  };
-
-  const recordSafeError = (
-    convId: string,
-    promptText: string,
-    fileToSend: AttachedStudyFile | null,
-    userSafeMsg: string,
-    priorMessages: ChatMessage[],
-    replaceErrorId?: string
-  ) => {
-    const cleanMsg = containsTechnicalErrorLeak(userSafeMsg)
-      ? toUserSafeChatError({ code: 'AI_GENERATION_FAILED' }).userMessage
-      : userSafeMsg;
-    setApiError(cleanMsg);
-    const errorId = `err-${Date.now()}`;
-    const errorMessage: ChatMessage = {
-      id: errorId,
-      sender: 'assistant',
-      content: `⚠️ **AI Assistant Notice:**\n${cleanMsg}`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      isError: true,
-    };
-
-    setLastFailedPayload({
-      convId,
-      text: promptText,
-      attachment: fileToSend,
-      priorMessages,
-      errorMsgId: errorId,
-    });
-
-    setConversations((prev) =>
-      prev.map((c) => {
-        if (c.id !== convId) return c;
-        const filteredMsgs = replaceErrorId
-          ? c.messages.filter((m) => m.id !== replaceErrorId)
-          : c.messages;
-        return { ...c, messages: [...filteredMsgs, errorMessage] };
-      })
-    );
-  };
-
-  const executeChatRequest = async (
-    convId: string,
-    promptText: string,
-    fileToSend: AttachedStudyFile | null,
-    priorMessages: ChatMessage[],
-    replaceErrorId?: string,
-    isRegenerate: boolean = false
-  ) => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
-    const runId = ++activeRunIdRef.current;
-    const runAbortController = new AbortController();
-    activeAbortRef.current = runAbortController;
-    activeJobIdRef.current = null;
-
-    setIsLoading(true);
-    setThinkingElapsedMs(0);
-    setThinkingStage('thinking');
-    setStreamingPreview('');
-    setApiError(null);
-    setLastFailedPayload(null);
-
-    const clientRequestId = createClientRequestId();
-    const requestBody = JSON.stringify({
-      clientRequestId,
-      message: promptText,
-      isRegenerate,
-      image: fileToSend?.isImage ? fileToSend.dataUrl : null,
-      attachment: fileToSend
-        ? {
-            name: fileToSend.name,
-            mimeType: fileToSend.mimeType,
-            dataUrl: fileToSend.dataUrl,
-          }
-        : null,
-      language,
-      context: {
-        studentName: user.name,
-        academicLevel: chatLevel,
-        activeClass: chatLevel,
-        grade: chatLevel,
-        subject: chatSubject !== 'all' ? chatSubject : undefined,
-        chapter: chatChapter.trim() || undefined,
-        targetExam: user.targetExam,
-      },
-      history: priorMessages
-        .filter((m) => !m.isError)
-        .slice(-24)
-        .map((m) => ({
-          sender: m.sender,
-          content: m.content,
-        })),
-    });
-
-    const isRunActive = () =>
-      isMountedRef.current &&
-      activeRunIdRef.current === runId &&
-      !runAbortController.signal.aborted;
-
-    try {
-      // 0. Fast-path real-time SSE streaming via /api/chat/stream
-      let shouldFallbackToJobQueue = false;
-      try {
-        const authHeaders = await getOptionalFirebaseAuthHeaders();
-        const streamResp = await fetch('/api/chat/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          signal: runAbortController.signal,
-          body: requestBody,
-        });
-
-        const contentType = streamResp.headers.get('content-type') || '';
-        if (streamResp.ok && contentType.includes('text/event-stream') && streamResp.body) {
-          const reader = streamResp.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-          const sseState: {
-            streamedReply: string;
-            doneEventPayload: { reply?: string; suggestedFollowUps?: string[] } | null;
-            streamErrorPayload: { message?: string; code?: string } | null;
-          } = {
-            streamedReply: '',
-            doneEventPayload: null,
-            streamErrorPayload: null,
-          };
-
-          const applySseEvents = (events: Array<{ event: string; payload: any }>) => {
-            for (const { event: evtName, payload } of events) {
-              if (evtName === 'stage' && payload?.stage) {
-                setThinkingStage(payload.stage);
-              } else if (evtName === 'chunk' && typeof payload?.partialText === 'string') {
-                sseState.streamedReply = payload.partialText;
-                setStreamingPreview(sseState.streamedReply);
-              } else if (evtName === 'done') {
-                sseState.doneEventPayload = payload;
-              } else if (evtName === 'error') {
-                sseState.streamErrorPayload = payload;
-              }
-            }
-          };
-
-          while (isRunActive()) {
-            const { value, done } = await reader.read();
-            if (done) {
-              buffer += decoder.decode();
-              const flushed = consumeSseBuffer(buffer, true);
-              buffer = flushed.remainingBuffer;
-              applySseEvents(flushed.events);
-              break;
-            }
-            buffer += decoder.decode(value, { stream: true });
-            const parsedChunk = consumeSseBuffer(buffer, false);
-            buffer = parsedChunk.remainingBuffer;
-            applySseEvents(parsedChunk.events);
-          }
-
-          if (!isRunActive()) return;
-
-          if (sseState.streamErrorPayload) {
-            recordSafeError(
-              convId,
-              promptText,
-              fileToSend,
-              sseState.streamErrorPayload.message ||
-                toUserSafeChatError({ code: sseState.streamErrorPayload.code || 'AI_GENERATION_FAILED' }).userMessage,
-              priorMessages,
-              replaceErrorId
-            );
-            return;
-          }
-
-          const finalReply = String(sseState.doneEventPayload?.reply || sseState.streamedReply || '').trim();
-          if (finalReply) {
-            const botReply: ChatMessage = {
-              id: `bot-${Date.now()}`,
-              sender: 'assistant',
-              content: finalReply,
-              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              suggestedFollowUps: sseState.doneEventPayload?.suggestedFollowUps,
-            };
-            setConversations((prev) =>
-              prev.map((c) => {
-                if (c.id !== convId) return c;
-                if (replaceErrorId && isRegenerate && c.messages.some((m) => m.id === replaceErrorId)) {
-                  return {
-                    ...c,
-                    messages: c.messages.map((m) => (m.id === replaceErrorId ? botReply : m)),
-                  };
-                }
-                const filteredMsgs = replaceErrorId
-                  ? c.messages.filter((m) => m.id !== replaceErrorId)
-                  : c.messages;
-                return { ...c, messages: [...filteredMsgs, botReply] };
-              })
-            );
-            return;
-          }
-          shouldFallbackToJobQueue = true;
-        } else if (streamResp.status >= 400 && streamResp.status < 500) {
-          const parsedErr = await parseJsonResponseSafe<{ error?: string; message?: string }>(streamResp);
-          const safe = toUserSafeChatError({
-            code: parsedErr.data?.error,
-            status: streamResp.status,
-            rawMessage: parsedErr.data?.message || parsedErr.errorMessage,
-          });
-          recordSafeError(convId, promptText, fileToSend, safe.userMessage, priorMessages, replaceErrorId);
-          return;
-        } else {
-          shouldFallbackToJobQueue = true;
-        }
-      } catch (streamErr: any) {
-        if (streamErr?.name === 'AbortError' || !isRunActive()) return;
-        shouldFallbackToJobQueue = true;
-      }
-
-      if (!shouldFallbackToJobQueue || !isRunActive()) return;
-
-      // 1. Submit resilient background job fallback
-      let jobId: string | null = null;
-      let startFailureMessage: string | null = null;
-
-      for (let attempt = 0; attempt < 4; attempt++) {
-        if (!isRunActive()) return;
-
-        const attemptAbort = new AbortController();
-        const attemptTimer = window.setTimeout(() => attemptAbort.abort(), 15_000);
-        const onRunAbort = () => attemptAbort.abort();
-        runAbortController.signal.addEventListener('abort', onRunAbort, { once: true });
-
-        try {
-          const authHeaders = await getOptionalFirebaseAuthHeaders();
-          const startResp = await fetch('/api/chat/jobs', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...authHeaders },
-            signal: attemptAbort.signal,
-            body: requestBody,
-          });
-
-          const parsed = await parseJsonResponseSafe<{
-            jobId?: string;
-            error?: string;
-            message?: string;
-          }>(startResp);
-
-          if (startResp.status >= 502 && startResp.status <= 504 && attempt < 3) {
-            // Transient proxy/startup hiccup — silently retry
-            await waitForPollOrOnline(computeRetryDelayMs(attempt, 900, 4000), runAbortController.signal);
-            continue;
-          }
-
-          if (!parsed.ok || !parsed.data?.jobId) {
-            const safe = toUserSafeChatError({
-              code: parsed.data?.error,
-              status: startResp.status,
-              rawMessage: parsed.data?.message || parsed.errorMessage,
-            });
-            startFailureMessage = safe.userMessage;
-            break;
-          }
-
-          jobId = parsed.data.jobId;
-          break;
-        } catch {
-          if (!isRunActive()) return;
-          if (attempt < 3) {
-            await waitForPollOrOnline(computeRetryDelayMs(attempt, 1000, 4500), runAbortController.signal);
-            continue;
-          }
-          const safe = toUserSafeChatError({
-            code: 'NETWORK_UNREACHABLE',
-            isOffline: typeof navigator !== 'undefined' && !navigator.onLine,
-          });
-          startFailureMessage = safe.userMessage;
-        } finally {
-          window.clearTimeout(attemptTimer);
-          runAbortController.signal.removeEventListener('abort', onRunAbort);
-        }
-      }
-
-      if (!isRunActive()) return;
-
-      if (!jobId) {
-        recordSafeError(
-          convId,
-          promptText,
-          fileToSend,
-          startFailureMessage || toUserSafeChatError({ code: 'AI_GENERATION_FAILED' }).userMessage,
-          priorMessages,
-          replaceErrorId
-        );
-        return;
-      }
-
-      activeJobIdRef.current = jobId;
-
-      // 2. Poll until completed, cancelled, or genuine unrecoverable failure.
-      // Valid long-running responses (2m, 5m, 10m+) never trigger connectivity warnings or timeouts.
-      let consecutivePollFailures = 0;
-      const jobStartMs = Date.now();
-
-      while (isRunActive()) {
-        const pollAbort = new AbortController();
-        // Per-poll socket guard (12s) prevents half-open dead Wi-Fi sockets from hanging forever
-        const pollSocketTimer = window.setTimeout(() => pollAbort.abort(), 12_000);
-        const onRunAbort = () => pollAbort.abort();
-        runAbortController.signal.addEventListener('abort', onRunAbort, { once: true });
-
-        try {
-          const pollAuthHeaders = await getOptionalFirebaseAuthHeaders();
-          const pollResp = await fetch(`/api/chat/jobs/${encodeURIComponent(jobId)}`, {
-            method: 'GET',
-            headers: pollAuthHeaders,
-            cache: 'no-store',
-            signal: pollAbort.signal,
-          });
-
-          const parsedPoll = await parseJsonResponseSafe<{
-            jobId?: string;
-            status?: ChatJobStatus;
-            stage?: ChatJobStage;
-            elapsedMs?: number;
-            partialText?: string;
-            reply?: string;
-            suggestedFollowUps?: string[];
-            userMessage?: string;
-            error?: string;
-            message?: string;
-          }>(pollResp);
-
-          if (!isRunActive()) return;
-
-          if (pollResp.status === 404) {
-            recordSafeError(
-              convId,
-              promptText,
-              fileToSend,
-              toUserSafeChatError({ code: 'JOB_NOT_FOUND', status: 404 }).userMessage,
-              priorMessages,
-              replaceErrorId
-            );
-            return;
-          }
-
-          if (!parsedPoll.ok || !parsedPoll.data?.status) {
-            consecutivePollFailures += 1;
-            if (shouldGiveUpPolling(consecutivePollFailures)) {
-              recordSafeError(
-                convId,
-                promptText,
-                fileToSend,
-                toUserSafeChatError({
-                  code: 'NETWORK_UNREACHABLE',
-                  isOffline: typeof navigator !== 'undefined' && !navigator.onLine,
-                }).userMessage,
-                priorMessages,
-                replaceErrorId
-              );
-              return;
-            }
-          } else {
-            consecutivePollFailures = 0;
-            const jobData = parsedPoll.data;
-
-            if (jobData.status === 'cancelled') {
-              return;
-            }
-
-            if (jobData.status === 'completed') {
-              const finalReply = (jobData.reply || '').trim();
-              if (!finalReply) {
-                recordSafeError(
-                  convId,
-                  promptText,
-                  fileToSend,
-                  toUserSafeChatError({ code: 'AI_EMPTY_RESPONSE' }).userMessage,
-                  priorMessages,
-                  replaceErrorId
-                );
-                return;
-              }
-
-              const botReply: ChatMessage = {
-                id: `bot-${Date.now()}`,
-                sender: 'assistant',
-                content: finalReply,
-                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                suggestedFollowUps: jobData.suggestedFollowUps,
-              };
-
-              setConversations((prev) =>
-                prev.map((c) => {
-                  if (c.id !== convId) return c;
-                  if (replaceErrorId && isRegenerate && c.messages.some((m) => m.id === replaceErrorId)) {
-                    return {
-                      ...c,
-                      messages: c.messages.map((m) => (m.id === replaceErrorId ? botReply : m)),
-                    };
-                  }
-                  const filteredMsgs = replaceErrorId
-                    ? c.messages.filter((m) => m.id !== replaceErrorId)
-                    : c.messages;
-                  return { ...c, messages: [...filteredMsgs, botReply] };
-                })
-              );
-              return;
-            }
-
-            if (jobData.status === 'failed') {
-              const safeMsg = jobData.userMessage
-                ? containsTechnicalErrorLeak(jobData.userMessage)
-                  ? toUserSafeChatError({ rawMessage: jobData.userMessage }).userMessage
-                  : jobData.userMessage
-                : toUserSafeChatError({ code: 'AI_GENERATION_FAILED' }).userMessage;
-
-              recordSafeError(convId, promptText, fileToSend, safeMsg, priorMessages, replaceErrorId);
-              return;
-            }
-
-            // Still processing cleanly
-            if (jobData.stage) {
-              setThinkingStage(jobData.stage);
-            }
-            if (typeof jobData.partialText === 'string' && jobData.partialText.length > 0) {
-              setStreamingPreview(jobData.partialText);
-            }
-          }
-        } catch {
-          if (!isRunActive()) return;
-          consecutivePollFailures += 1;
-          if (shouldGiveUpPolling(consecutivePollFailures)) {
-            recordSafeError(
-              convId,
-              promptText,
-              fileToSend,
-              toUserSafeChatError({
-                code: 'NETWORK_UNREACHABLE',
-                isOffline: typeof navigator !== 'undefined' && !navigator.onLine,
-              }).userMessage,
-              priorMessages,
-              replaceErrorId
-            );
-            return;
-          }
-        } finally {
-          window.clearTimeout(pollSocketTimer);
-          runAbortController.signal.removeEventListener('abort', onRunAbort);
-        }
-
-        if (!isRunActive()) return;
-        const delayMs = getPollDelayMs(Date.now() - jobStartMs, consecutivePollFailures);
-        await waitForPollOrOnline(delayMs, runAbortController.signal).catch(() => {});
-      }
-    } catch (err: any) {
-      if (!isRunActive() || err?.name === 'AbortError') {
-        return;
-      }
-      recordSafeError(
-        convId,
-        promptText,
-        fileToSend,
-        toUserSafeChatError({
-          code: 'AI_GENERATION_FAILED',
-          isOffline: typeof navigator !== 'undefined' && !navigator.onLine,
-        }).userMessage,
-        priorMessages,
-        replaceErrorId
-      );
-    } finally {
-      if (activeRunIdRef.current === runId) {
-        activeAbortRef.current = null;
-        activeJobIdRef.current = null;
-        inFlightRef.current = false;
-        if (isMountedRef.current) {
-          setIsLoading(false);
-          setThinkingElapsedMs(0);
-          setThinkingStage('thinking');
-          setStreamingPreview('');
-        }
-      }
-    }
-  };
-
-  const sendMessage = async (textToSend?: string) => {
-    const text = (textToSend ?? inputText).trim();
-    const fileToSend = textToSend && !selectedFile ? null : selectedFile;
-    if ((!text && !fileToSend) || isLoading || inFlightRef.current) return;
-    stopSpeech();
-    stopVoiceInput();
-
-    // Direct /imagine or /diagram slash command triggers AI Visual Studio immediately
-    const imagineMatch = text.match(/^\/(?:imagine|diagram|draw|visual)\s+([\s\S]+)$/i);
-    if (imagineMatch && !fileToSend) {
-      const visualPromptText = imagineMatch[1].trim();
-      if (!textToSend) setInputText('');
-      setTutorMode('diagram');
-      void handleGenerateDiagram(visualPromptText);
-      return;
-    }
-
-    // Direct /pdf slash command generates a downloadable Topic Study PDF immediately
-    const pdfMatch = text.match(/^\/(?:pdf|notes|study-pdf)\s+([\s\S]+)$/i);
-    if (pdfMatch && !fileToSend) {
-      const pdfTopicText = pdfMatch[1].trim();
-      if (!textToSend) setInputText('');
-      setTutorMode('diagram');
-      void handleGenerateTopicPdf(pdfTopicText);
-      return;
-    }
-
-    const displayContent =
-      text || `Analyze attached document: ${fileToSend?.name || 'Study file'}`;
-    const userMessage: ChatMessage = {
-      id: `user-${Date.now()}`,
-      sender: 'user',
-      content: fileToSend && !fileToSend.isImage
-        ? `${displayContent}\n📎 Attached: ${fileToSend.name} (${fileToSend.sizeLabel})`
-        : displayContent,
-      imageUrl: fileToSend?.isImage ? fileToSend.dataUrl : undefined,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-
-    const priorMessages = currentConv.messages;
-    const updatedMessages = [...priorMessages, userMessage];
-    const isFirstUserMsg = !priorMessages.some((m) => m.sender === 'user');
-    const newTitle = isFirstUserMsg
-      ? (text || fileToSend?.name || 'Study Session').slice(0, 32)
-      : currentConv.title;
-    const targetConvId = currentConv.id;
-
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === targetConvId
-          ? { ...c, title: newTitle, messages: updatedMessages }
-          : c
-      )
-    );
-
-    if (!textToSend) {
-      setInputText('');
-    }
-    setSelectedFile(null);
-
-    await executeChatRequest(targetConvId, displayContent, fileToSend, priorMessages);
-  };
-
-  const handleRetryFailed = async () => {
-    if (!lastFailedPayload || isLoading || inFlightRef.current) return;
-    await executeChatRequest(
-      lastFailedPayload.convId,
-      lastFailedPayload.text,
-      lastFailedPayload.attachment,
-      lastFailedPayload.priorMessages,
-      lastFailedPayload.errorMsgId
-    );
-  };
-
-  const handleRegenerateMessage = async (assistantMsgId: string) => {
-    if (isLoading || inFlightRef.current) return;
-    const msgIdx = currentConv.messages.findIndex((m) => m.id === assistantMsgId);
-    if (msgIdx <= 0) return;
-
-    // Find the nearest preceding user prompt
-    let userMsgIndex = -1;
-    for (let i = msgIdx - 1; i >= 0; i--) {
-      if (currentConv.messages[i].sender === 'user') {
-        userMsgIndex = i;
-        break;
-      }
-    }
-    if (userMsgIndex === -1) return;
-
-    const userMsg = currentConv.messages[userMsgIndex];
-    const priorHistory = currentConv.messages.slice(0, userMsgIndex);
-    const regeneratedAttachment: AttachedStudyFile | null = userMsg.imageUrl
-      ? {
-          name: 'attached-question-image.png',
-          mimeType: 'image/png',
-          sizeLabel: 'Image',
-          dataUrl: userMsg.imageUrl,
-          isImage: true,
-        }
-      : null;
-
-    await executeChatRequest(
-      currentConv.id,
-      userMsg.content,
-      regeneratedAttachment,
-      priorHistory,
-      assistantMsgId,
-      true
-    );
-  };
-
-  const handleGenerateDiagram = async (
-    presetTopic?: string,
-    options?: { isEdit?: boolean; overrideStyle?: AiVisualStyleMode }
-  ) => {
-    if (diagramInFlightRef.current || diagramLoading) return;
-    const isEdit = Boolean(options?.isEdit && (diagramResult?.imageUrl || diagramResult?.svgCode));
-    const activeStyle = options?.overrideStyle || visualStyleMode;
-    const targetTopic = (presetTopic ?? diagramPrompt).trim();
-    const editText = visualEditPrompt.trim();
-
-    if (!isEdit && !targetTopic) {
-      setDiagramError('Enter a description for the diagram, mind map, poster, or illustration.');
-      return;
-    }
-    if (isEdit && !editText) {
-      setDiagramError('Describe what you want to change or add to this visual.');
-      return;
-    }
-
-    diagramInFlightRef.current = true;
-    setDiagramLoading(true);
+  // Offline SVG Diagram + Topic Study PDF Studio handlers
+  const handleGenerateDiagram = (presetTopic?: string) => {
     setDiagramError(null);
-    if (presetTopic) setDiagramPrompt(presetTopic);
-    if (options?.overrideStyle) setVisualStyleMode(options.overrideStyle);
-
-    try {
-      const authHeaders = await getOptionalFirebaseAuthHeaders();
-      const resp = await fetch('/api/generate-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          prompt: targetTopic || diagramResult?.prompt || diagramResult?.title || 'Visual study illustration',
-          styleMode: activeStyle,
-          aspectRatio: visualAspectRatio,
-          resolution: visualResolution,
-          subject: chatSubject !== 'all' ? chatSubject : 'Science & General Studies',
-          classLevel: chatLevel,
-          language,
-          ...(isEdit && (diagramResult?.imageUrl || diagramResult?.svgCode)
-            ? {
-                sourceImage: diagramResult.imageUrl,
-                sourceSvg: diagramResult.svgCode,
-                editInstruction: editText,
-              }
-            : {}),
-        }),
-      });
-
-      const parsed = await parseJsonResponseSafe<AiDiagramResult & { error?: string; message?: string }>(resp);
-      if (!parsed.ok || (!parsed.data?.svgCode && !parsed.data?.imageUrl)) {
-        const safeErr = toUserSafeChatError({
-          code: parsed.data?.error || 'AI_GENERATION_FAILED',
-          status: resp.status,
-          rawMessage: parsed.data?.message || parsed.errorMessage,
-        });
-        setDiagramError(safeErr.userMessage);
-        return;
-      }
-
-      const cleanSvg = parsed.data.svgCode ? sanitizeSvgForAspectRatio(parsed.data.svgCode, visualAspectRatio) : undefined;
-
-      const nextVisual: AiDiagramResult = {
-        id: parsed.data.id || `vis_${Date.now()}`,
-        title: parsed.data.title || targetTopic || 'Generated Visual',
-        summary: parsed.data.summary || '',
-        caption: parsed.data.caption || '',
-        svgCode: cleanSvg,
-        imageUrl: parsed.data.imageUrl,
-        styleMode: parsed.data.styleMode || activeStyle,
-        aspectRatio: parsed.data.aspectRatio || visualAspectRatio,
-        resolution: parsed.data.resolution || visualResolution,
-        prompt: targetTopic || diagramResult?.prompt || '',
-        isEdited: Boolean(parsed.data.isEdited || isEdit),
-        timestamp: parsed.data.timestamp || new Date().toISOString(),
-      };
-
-      setDiagramResult(nextVisual);
-      setGeneratedGallery((prev) => [nextVisual, ...prev].slice(0, 12));
-      if (isEdit) {
-        setVisualEditPrompt('');
-      }
-    } catch {
-      setDiagramError(
-        toUserSafeChatError({
-          code: 'NETWORK_UNREACHABLE',
-          isOffline: typeof navigator !== 'undefined' && !navigator.onLine,
-        }).userMessage
-      );
-    } finally {
-      diagramInFlightRef.current = false;
-      setDiagramLoading(false);
+    const topic = (presetTopic ?? diagramPrompt).trim();
+    if (!topic) {
+      setDiagramError('Enter a topic or biological structure (e.g., Plant Cell, Nephron, Human Heart, Mitochondria).');
+      return;
     }
+    const bioSvg = generateBiologySvgDiagram(topic);
+    const guideRes = runNexoraIntelligenceEngine({
+      prompt: topic,
+      moduleId: 'revision_assistant',
+      subjectId: chatSubject as SubjectId | 'all',
+      chapterTitle: chatChapter || undefined,
+      classLevel: chatLevel,
+      books: indexedBooks,
+      bookChunks: indexedBookChunks,
+      extraQuestions: bankQuestions,
+    });
+
+    const svgToUse = bioSvg?.svgMarkup || guideRes.svgDiagram;
+    if (!svgToUse) {
+      setDiagramError(
+        'Offline labeled SVG diagrams currently support Plant Cell, Animal Cell, Human Heart, Nephron, Mitochondria, Photosynthesis/Leaf, Neuron, and Chloroplast — or generate a Topic Study Guide PDF right alongside!'
+      );
+      return;
+    }
+
+    const res: AiDiagramResult = {
+      id: `diag-${Date.now()}`,
+      title: bioSvg?.title || guideRes.diagramTitle || topic,
+      summary: bioSvg?.caption || 'Labeled high-contrast ICSE STEM diagram rendered locally.',
+      caption: bioSvg?.caption || '',
+      svgCode: svgToUse,
+      prompt: topic,
+      styleMode: visualStyleMode,
+      aspectRatio: visualAspectRatio,
+      resolution: visualResolution,
+    };
+    setDiagramResult(res);
+    setGeneratedGallery((prev) => [res, ...prev.slice(0, 7)]);
   };
 
-  const handleDownloadDiagramSvg = () => {
-    if (!diagramResult?.svgCode) return;
-    const blob = new Blob([diagramResult.svgCode], { type: 'image/svg+xml;charset=utf-8' });
+  const handleGenerateTopicPdf = (presetTopic?: string) => {
+    setTopicPdfError(null);
+    const topic = (presetTopic ?? diagramPrompt).trim();
+    if (!topic) {
+      setTopicPdfError('Enter a chapter or topic title to synthesize a downloadable Study Guide PDF.');
+      return;
+    }
+    const res = runNexoraIntelligenceEngine({
+      prompt: topic,
+      moduleId: 'revision_assistant',
+      subjectId: chatSubject as SubjectId | 'all',
+      chapterTitle: chatChapter || topic,
+      classLevel: chatLevel,
+      books: indexedBooks,
+      bookChunks: indexedBookChunks,
+      extraQuestions: bankQuestions,
+    });
+
+    setTopicPdfResult({
+      id: `tpdf-${Date.now()}`,
+      topic,
+      markdown: res.answer,
+      model: res.engineBadge,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    });
+  };
+
+  const handleGenerateTopicPdfAndImage = () => {
+    handleGenerateTopicPdf();
+    handleGenerateDiagram();
+  };
+
+  const handleDownloadDiagramSvg = (svgCode?: string, title?: string) => {
+    const code = svgCode || diagramResult?.svgCode;
+    if (!code) return;
+    const blob = new Blob([code], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${diagramResult.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'visual'}.svg`;
+    a.download = `${(title || diagramResult?.title || 'diagram').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.svg`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1523,7 +1705,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
             const pngUrl = URL.createObjectURL(pngBlob);
             const a = document.createElement('a');
             a.href = pngUrl;
-            a.download = `${diagramResult.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'visual'}-${diagramResult.resolution || visualResolution}.png`;
+            a.download = `${diagramResult.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'visual'}.png`;
             a.click();
             URL.revokeObjectURL(pngUrl);
           }
@@ -1548,9 +1730,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
   const showTemporaryExportFeedback = (message: string) => {
     setExportFeedback(message);
     window.setTimeout(() => {
-      if (isMountedRef.current) {
-        setExportFeedback((prev) => (prev === message ? null : prev));
-      }
+      if (isMountedRef.current) setExportFeedback((prev) => (prev === message ? null : prev));
     }, 2600);
   };
 
@@ -1609,94 +1789,6 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
     showTemporaryExportFeedback('Saved Answer PDF');
   };
 
-  const handleGenerateTopicPdf = async (presetTopic?: string) => {
-    if (topicPdfInFlightRef.current || topicPdfLoading) return;
-    const targetTopic = (presetTopic ?? diagramPrompt).trim();
-    if (!targetTopic) {
-      setTopicPdfError('Enter any topic above to create a downloadable Study PDF.');
-      return;
-    }
-
-    topicPdfInFlightRef.current = true;
-    setTopicPdfLoading(true);
-    setTopicPdfError(null);
-    if (presetTopic) setDiagramPrompt(presetTopic);
-
-    const activeSubjectObj = SUBJECTS.find((s) => s.id === chatSubject);
-    const subjectLabel = activeSubjectObj ? activeSubjectObj.name : 'All Subjects';
-    const levelLabel = formatAcademicLevelLabel(chatLevel);
-
-    try {
-      const authHeaders = await getOptionalFirebaseAuthHeaders();
-      const resp = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          message: buildTopicStudyPdfPrompt({
-            topic: targetTopic,
-            academicLevelLabel: levelLabel,
-            subjectLabel,
-            language,
-          }),
-          history: [],
-          language,
-          context: {
-            academicLevel: chatLevel,
-            subject: chatSubject !== 'all' ? chatSubject : undefined,
-            chapter: chatChapter || undefined,
-          },
-        }),
-      });
-
-      const parsed = await parseJsonResponseSafe<{
-        reply?: string;
-        model?: string;
-        error?: string;
-        message?: string;
-      }>(resp);
-
-      if (!resp.ok || !parsed.ok || !parsed.data?.reply?.trim()) {
-        const safeErr = toUserSafeChatError({
-          code: parsed.data?.error || 'AI_GENERATION_FAILED',
-          status: resp.status,
-          rawMessage: parsed.data?.message || parsed.errorMessage,
-        });
-        setTopicPdfError(safeErr.userMessage);
-        return;
-      }
-
-      setTopicPdfResult({
-        id: `tpdf_${Date.now()}`,
-        topic: targetTopic,
-        markdown: parsed.data.reply.trim(),
-        model: parsed.data.model || 'gpt-4.1-mini',
-        timestamp: new Date().toISOString(),
-      });
-    } catch {
-      setTopicPdfError(
-        toUserSafeChatError({
-          code: 'NETWORK_UNREACHABLE',
-          isOffline: typeof navigator !== 'undefined' && !navigator.onLine,
-        }).userMessage
-      );
-    } finally {
-      topicPdfInFlightRef.current = false;
-      if (isMountedRef.current) {
-        setTopicPdfLoading(false);
-      }
-    }
-  };
-
-  const handleGenerateTopicPdfAndImage = (presetTopic?: string) => {
-    const targetTopic = (presetTopic ?? diagramPrompt).trim();
-    if (!targetTopic) {
-      setDiagramError('Enter any topic to generate a PDF and image.');
-      return;
-    }
-    void handleGenerateTopicPdf(targetTopic);
-    void handleGenerateDiagram(targetTopic);
-  };
-
   const handleDownloadTopicPdf = () => {
     if (!topicPdfResult) return;
     const activeSubjectObj = SUBJECTS.find((s) => s.id === chatSubject);
@@ -1704,7 +1796,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
     const levelLabel = formatAcademicLevelLabel(chatLevel);
     const blob = buildMultiPageStudyPdfBlob({
       title: topicPdfResult.topic,
-      subtitle: `${levelLabel} | ${subjectLabel} | AI-Synthesized Study Guide`,
+      subtitle: `${levelLabel} | ${subjectLabel} | NEXORA Verified Study Guide`,
       badge: 'TOPIC STUDY PDF',
       metaLine: `Prepared for: ${user?.name || 'NEXORA Scholar'} | ${new Date().toISOString().slice(0, 10)}`,
       sections: parseMarkdownIntoPdfSections(topicPdfResult.markdown, topicPdfResult.topic),
@@ -1729,17 +1821,27 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
   };
 
   const availableChapters = CHAPTERS_DATA.filter(
-    (c) =>
-      c.classLevel === chatLevel &&
-      (chatSubject === 'all' || c.subjectId === chatSubject)
+    (c) => c.classLevel === chatLevel && (chatSubject === 'all' || c.subjectId === chatSubject)
   );
 
   const handleBackExit = () => {
-    if (onExit) {
-      onExit();
-    } else {
-      setActiveView('dashboard');
-    }
+    if (onExit) onExit();
+    else setActiveView('dashboard');
+  };
+
+  const handleSelectPracticeOption = (msgId: string, q: Question, optionIdx: number) => {
+    const key = `${msgId}__${q.id}`;
+    if (practiceChecked[key]) return;
+    setPracticeSelections((prev) => ({ ...prev, [key]: optionIdx }));
+    setPracticeChecked((prev) => ({ ...prev, [key]: true }));
+    const isCorrect = String(optionIdx) === String(q.correctAnswer);
+    recordPracticeHistory({
+      subjectId: q.subjectId,
+      chapterTitle: q.chapterTitle,
+      score: isCorrect ? 1 : 0,
+      total: 1,
+      moduleId: activeModule,
+    });
   };
 
   return (
@@ -1747,7 +1849,52 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
       data-chat-theme={chatTheme.id}
       className={`h-full w-full flex flex-col md:flex-row overflow-hidden relative transition-colors duration-200 ${tokens.shellBg}`}
     >
-      {/* Mobile History Drawer Overlay */}
+      {/* Hidden File Inputs (Multi-Image Gallery, Camera Photo, PDF/Docs, Unified Fallback) */}
+      <input
+        ref={fileInputRef}
+        data-testid="chatbot-file-input"
+        type="file"
+        multiple
+        accept="image/png,image/jpeg,image/jpg,image/webp,image/gif,.pdf,.txt,.md,.csv,.html,.htm"
+        className="hidden"
+        onChange={handleFileUpload}
+      />
+      <input
+        ref={cameraInputRef}
+        data-testid="chatbot-camera-input"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleFileUpload}
+      />
+      <input
+        ref={galleryInputRef}
+        data-testid="chatbot-gallery-input"
+        type="file"
+        multiple
+        accept="image/png,image/jpeg,image/jpg,image/webp,image/gif"
+        className="hidden"
+        onChange={handleFileUpload}
+      />
+      <input
+        ref={docInputRef}
+        data-testid="chatbot-doc-input"
+        type="file"
+        multiple
+        accept=".pdf,.txt,.md,.csv,.html,.htm"
+        className="hidden"
+        onChange={handleFileUpload}
+      />
+      <input
+        ref={bookFileInputRef}
+        data-testid="book-intel-upload-input"
+        type="file"
+        accept=".pdf,.txt,.md,.csv,.html,.htm"
+        className="hidden"
+        onChange={handleBookFileUpload}
+      />
+
       {showMobileHistory && (
         <div
           onClick={() => setShowMobileHistory(false)}
@@ -1755,7 +1902,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
         />
       )}
 
-      {/* 1. Conversations Sidebar */}
+      {/* 1. Conversations & Memory Sidebar */}
       <div
         className={`${
           showMobileHistory ? 'flex absolute inset-y-0 left-0 z-40 w-72 shadow-2xl' : 'hidden'
@@ -1770,7 +1917,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
             className={`flex-1 flex items-center justify-center gap-2 p-2.5 rounded-xl font-bold text-xs shadow-md hover:opacity-95 transition-all cursor-pointer ${tokens.sendButton}`}
           >
             <Plus className="w-4 h-4" />
-            <span>New Chat Session</span>
+            <span>New Session</span>
           </button>
           <button
             type="button"
@@ -1784,42 +1931,66 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
 
         <div className="mt-4 flex-1 overflow-y-auto space-y-1.5 pr-1">
           <p className={`px-2 text-[10px] font-bold uppercase tracking-wider ${tokens.sidebarSubtext}`}>
-            Previous Conversations
+            Conversations ({conversations.length})
           </p>
           {conversations.map((c) => (
             <div
               key={c.id}
-              onClick={() => {
-                if (c.id !== currentConvId) {
-                  stopSpeech();
-                }
-                setCurrentConvId(c.id);
-                setTutorMode('chat');
-                setApiError(null);
-                setLastFailedPayload(null);
-                setShowMobileHistory(false);
-              }}
-              className={`group flex items-center justify-between p-2.5 rounded-xl text-xs font-semibold cursor-pointer transition-all ${
+              className={`group flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold transition-all ${
                 currentConvId === c.id ? tokens.sidebarItemActive : tokens.sidebarItemInactive
               }`}
             >
-              <span className="truncate flex-1">{c.title}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (c.id !== currentConvId) stopSpeech();
+                  setCurrentConvId(c.id);
+                  if (c.moduleId) setActiveModule(c.moduleId);
+                  setTutorMode('chat');
+                  setApiError(null);
+                  setShowMobileHistory(false);
+                }}
+                className="flex-1 min-w-0 text-left truncate cursor-pointer focus:outline-none"
+              >
+                {c.title}
+              </button>
               <button
                 type="button"
                 onClick={(e) => deleteConversation(c.id, e)}
                 aria-label="Delete conversation"
-                className="opacity-70 md:opacity-0 group-hover:opacity-100 p-1 hover:text-red-500 rounded transition-opacity cursor-pointer"
+                className="opacity-70 md:opacity-0 group-hover:opacity-100 p-1 hover:text-red-500 rounded transition-opacity cursor-pointer shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             </div>
           ))}
+
+          {/* Learning Memory Quick Summary */}
+          {learningMemory.savedQuestions.length > 0 && (
+            <div className="pt-3 mt-3 border-t border-slate-200/50 dark:border-slate-800/70 space-y-1.5">
+              <p className={`px-2 text-[10px] font-bold uppercase tracking-wider ${tokens.sidebarSubtext}`}>
+                Saved Bookmarks ({learningMemory.savedQuestions.length})
+              </p>
+              {learningMemory.savedQuestions.slice(0, 4).map((sq) => (
+                <button
+                  key={sq.questionId}
+                  type="button"
+                  onClick={() => {
+                    setInputText(sq.question);
+                    setShowMobileHistory(false);
+                    chatInputRef.current?.focus();
+                  }}
+                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] truncate cursor-pointer ${tokens.sidebarItemInactive}`}
+                >
+                  {sq.question}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Language switch footer */}
-        <div
-          className={`pt-3 border-t flex items-center justify-between px-2 text-xs ${tokens.sidebarBorder}`}
-        >
+        <div className={`pt-3 border-t flex items-center justify-between px-2 text-xs ${tokens.sidebarBorder}`}>
           <span className={`flex items-center gap-1 font-semibold ${tokens.sidebarSubtext}`}>
             <Languages className="w-3.5 h-3.5" />
             Language:
@@ -1847,11 +2018,11 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
         </div>
       </div>
 
-      {/* 2. Main Chat & Visual Diagram Panel */}
+      {/* 2. Main Unified Intelligence Engine Panel */}
       <div className={`flex-1 flex flex-col h-full min-h-0 min-w-0 transition-colors duration-200 ${tokens.threadBg}`}>
         {/* Chat Header */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-3 border-b shrink-0 relative z-20 transition-colors duration-200 ${tokens.headerBg} ${tokens.headerBorder}`}
+          className={`flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-2.5 border-b shrink-0 relative z-20 transition-colors duration-200 ${tokens.headerBg} ${tokens.headerBorder}`}
         >
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
@@ -1877,34 +2048,26 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
               type="button"
               onClick={() => setShowDesktopHistory((prev) => !prev)}
               aria-label="Toggle sidebar history"
-              title="Toggle chat history sidebar"
               className={`hidden md:inline-flex p-2 rounded-xl shrink-0 cursor-pointer ${tokens.headerButton}`}
             >
               <PanelLeft className="w-4 h-4" />
             </button>
 
-            <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-md shrink-0 ${tokens.assistantAvatar}`}
-            >
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-md shrink-0 ${tokens.assistantAvatar}`}>
               <Sparkles className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h3 className={`font-bold text-sm truncate ${tokens.headerTitle}`}>
-                NEXORA AI Tutor
+                {activeModuleMeta.name}
               </h3>
-              <p className={`text-[11px] truncate max-w-[180px] sm:max-w-none ${tokens.headerSubtitle}`}>
-                {formatAcademicLevelLabel(chatLevel)} • AI Doubt Solver &amp; Visual Studio
+              <p className={`text-[11px] truncate max-w-[200px] sm:max-w-md ${tokens.headerSubtitle}`}>
+                {formatAcademicLevelLabel(chatLevel)} • {activeModuleMeta.description}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-full">
-            {/* Mode Switcher */}
-            <div
-              role="tablist"
-              aria-label="AI Tutor Mode"
-              className={`inline-flex p-1 rounded-xl ${tokens.tabStripBg}`}
-            >
+            <div role="tablist" aria-label="AI Tutor Mode" className={`inline-flex p-1 rounded-xl ${tokens.tabStripBg}`}>
               <button
                 type="button"
                 role="tab"
@@ -1915,8 +2078,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                 }`}
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                <span className="sm:hidden">Tutor</span>
-                <span className="hidden sm:inline">AI Tutor Chat</span>
+                <span>Intelligence Chat</span>
               </button>
               <button
                 type="button"
@@ -1931,8 +2093,8 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                 }`}
               >
                 <Shapes className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Diagram &amp; Study PDF</span>
                 <span className="sm:hidden">Studio</span>
-                <span className="hidden sm:inline">PDF &amp; Visual Studio</span>
               </button>
             </div>
 
@@ -1946,68 +2108,41 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                     onClick={stopSpeech}
                     aria-label="Stop reading response"
                     data-testid="chatbot-header-stop-tts"
-                    title="Stop voice playback"
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer bg-rose-600/90 hover:bg-rose-600 text-white`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-rose-600/90 hover:bg-rose-600 text-white cursor-pointer"
                   >
                     <Volume2 className="w-3.5 h-3.5 animate-pulse" />
                     <span>{speechState === 'paused' ? 'Paused' : 'Reading'}</span>
                     <Square className="w-3 h-3 fill-current" />
                   </button>
                 )}
+
                 <button
                   type="button"
+                  onClick={() => setAutoReadEnabled((prev) => !prev)}
                   disabled={!ttsSupported}
-                  onClick={() => {
-                    const next = !autoReadEnabled;
-                    if (next && currentConv?.messages?.length) {
-                      lastAutoReadMsgIdRef.current =
-                        currentConv.messages[currentConv.messages.length - 1]?.id || null;
-                    }
-                    setAutoReadEnabled(next);
-                    if (!next && speakingMessageId !== null) {
-                      stopSpeech();
-                    }
-                  }}
                   aria-pressed={autoReadEnabled}
-                  aria-label="Toggle auto-read AI explanations"
                   data-testid="chatbot-autoread-toggle"
-                  title={
-                    ttsSupported
-                      ? autoReadEnabled
-                        ? 'Auto-Read ON: AI answers are read aloud automatically'
-                        : 'Auto-Read OFF: Click to automatically read new AI answers aloud'
-                      : 'Text-to-speech is not supported in this browser'
-                  }
+                  title={ttsSupported ? 'Toggle auto-read responses' : 'Browser voice unavailable'}
                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
                     autoReadEnabled ? tokens.accentSoftBox : tokens.headerButton
                   }`}
                 >
-                  {autoReadEnabled ? (
-                    <Volume2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <VolumeX className="w-3.5 h-3.5" />
-                  )}
-                  <span className="hidden lg:inline">
-                    {autoReadEnabled ? 'Auto-Read On' : 'Auto-Read'}
-                  </span>
+                  {autoReadEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                  <span className="hidden lg:inline">{autoReadEnabled ? 'Auto-Read On' : 'Auto-Read'}</span>
                 </button>
+
                 <div className="relative shrink-0" ref={exportMenuRef}>
                   <button
                     type="button"
                     onClick={() => setShowExportMenu((prev) => !prev)}
                     aria-label="Export conversation study notes"
-                    aria-expanded={showExportMenu}
-                    aria-haspopup="menu"
                     data-testid="chatbot-export-btn"
-                    title="Export conversation history as Markdown or PDF"
                     className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       exportFeedback ? tokens.accentSoftBox : tokens.headerButton
                     }`}
                   >
                     <FileDown className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">
-                      {exportFeedback || 'Export Notes'}
-                    </span>
+                    <span className="hidden sm:inline">{exportFeedback || 'Export Notes'}</span>
                     <ChevronDown className="w-3 h-3 opacity-75" />
                   </button>
 
@@ -2015,7 +2150,6 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                     <div
                       role="menu"
                       data-testid="chatbot-export-menu"
-                      aria-label="Export conversation format"
                       className={`absolute right-0 mt-1.5 z-50 w-60 rounded-2xl border shadow-2xl p-1.5 space-y-1 ${tokens.cardSurface} ${tokens.cardBorder}`}
                     >
                       <button
@@ -2023,14 +2157,12 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                         role="menuitem"
                         data-testid="chatbot-export-md-btn"
                         onClick={handleExportConversationMarkdown}
-                        className={`w-full text-left px-3 py-2 rounded-xl text-xs transition-colors flex items-start gap-2.5 cursor-pointer ${tokens.headerButton}`}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-start gap-2.5 cursor-pointer ${tokens.headerButton}`}
                       >
                         <FileText className="w-4 h-4 shrink-0 mt-0.5 text-indigo-500" />
-                        <div className="min-w-0">
+                        <div>
                           <div className="font-bold">Export Markdown (.md)</div>
-                          <div className={`text-[10px] ${tokens.metaText}`}>
-                            Full Q&amp;A + LaTeX study notes
-                          </div>
+                          <div className={`text-[10px] ${tokens.metaText}`}>Full Q&amp;A study notes</div>
                         </div>
                       </button>
                       <button
@@ -2038,115 +2170,145 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                         role="menuitem"
                         data-testid="chatbot-export-pdf-btn"
                         onClick={handleExportConversationPdf}
-                        className={`w-full text-left px-3 py-2 rounded-xl text-xs transition-colors flex items-start gap-2.5 cursor-pointer ${tokens.headerButton}`}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-start gap-2.5 cursor-pointer ${tokens.headerButton}`}
                       >
                         <FileDown className="w-4 h-4 shrink-0 mt-0.5 text-emerald-500" />
-                        <div className="min-w-0">
+                        <div>
                           <div className="font-bold">Export Study PDF (.pdf)</div>
-                          <div className={`text-[10px] ${tokens.metaText}`}>
-                            Multi-page printable study pack
-                          </div>
+                          <div className={`text-[10px] ${tokens.metaText}`}>Printable multi-page pack</div>
                         </div>
                       </button>
                     </div>
                   )}
                 </div>
+
                 <button
                   type="button"
                   onClick={handleClearCurrentChat}
-                  title="Clear current chat"
                   aria-label="Clear current chat"
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${tokens.headerButton}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${tokens.headerButton}`}
                 >
                   <Eraser className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Clear</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleNewChat}
-                  aria-label="New Chat"
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${tokens.accentSoftBox}`}
-                  title="New Chat"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">New Chat</span>
                 </button>
               </>
             )}
           </div>
         </div>
 
-        {/* Adaptive Context Bar */}
+        {/* ChatGPT-Style Compact Top Context Toolbar */}
         <div
-          className={`px-3 sm:px-5 py-2.5 border-b flex flex-wrap items-center gap-2 text-xs shrink-0 transition-colors duration-200 ${tokens.contextBarBg} ${tokens.contextBarBorder}`}
+          data-testid="tutor-selection-panel"
+          className={`px-3 sm:px-5 py-2 border-b flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs shrink-0 ${tokens.contextBarBg} ${tokens.contextBarBorder}`}
         >
           <select
-            aria-label="Select class or track for AI Tutor"
-            value={chatLevel}
-            onChange={(e) => {
-              setChatLevel(e.target.value);
-              setChatChapter('');
-            }}
-            className={`px-2.5 py-1.5 rounded-lg font-bold outline-none ${tokens.contextSelect}`}
+            aria-label="Answer Mode"
+            data-testid="tutor-answer-mode-select"
+            value={answerMode}
+            onChange={(e) => setAnswerMode(normalizeTutorAnswerMode(e.target.value))}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold outline-none cursor-pointer ${tokens.contextSelect}`}
           >
-            <option value="8">Class 8 (ICSE)</option>
-            <option value="9">Class 9 (ICSE)</option>
-            <option value="10">Class 10 (ICSE)</option>
-            <option value="jee_foundation">JEE Foundation</option>
-            <option value="jee_prep">JEE Preparation</option>
+            {TUTOR_ANSWER_MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
           </select>
 
           <select
-            aria-label="Select subject for AI Tutor"
+            aria-label="Class Selection"
+            data-testid="tutor-class-select"
+            value={chatLevel}
+            onChange={(e) => {
+              const nextClass = normalizeTutorClassLevel(e.target.value);
+              setChatLevel(nextClass);
+              setExamPrep((prev) => normalizeExamPrepForClass(nextClass, prev));
+              setChatChapter('');
+            }}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold outline-none cursor-pointer ${tokens.contextSelect}`}
+          >
+            {TUTOR_CLASSES.map((cls) => (
+              <option key={cls} value={cls}>
+                Class {cls}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Exam Preparation"
+            data-testid="tutor-exam-select"
+            value={examPrep}
+            onChange={(e) => setExamPrep(normalizeExamPrepForClass(chatLevel, e.target.value))}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold outline-none cursor-pointer ${tokens.contextSelect}`}
+          >
+            {examOptions.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Board Selection"
+            data-testid="tutor-board-select"
+            value={tutorBoard}
+            onChange={(e) => setTutorBoard(e.target.value as GeminiTutorBoard)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold outline-none cursor-pointer ${tokens.contextSelect}`}
+          >
+            {TUTOR_BOARDS.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Subject Selection"
+            data-testid="tutor-subject-select"
             value={chatSubject}
             onChange={(e) => {
               setChatSubject(e.target.value);
               setChatChapter('');
             }}
-            className={`px-2.5 py-1.5 rounded-lg font-bold outline-none ${tokens.contextSelect}`}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold outline-none cursor-pointer ${tokens.contextSelect}`}
           >
-            <option value="all">All Subjects</option>
-            {SUBJECTS.map((s) => (
+            {TUTOR_SUBJECTS.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.name}
+                {s.label}
               </option>
             ))}
           </select>
 
-          <select
-            aria-label="Select chapter for AI Tutor"
-            value={chatChapter}
-            onChange={(e) => setChatChapter(e.target.value)}
-            className={`flex-1 min-w-[160px] max-w-sm px-2.5 py-1.5 rounded-lg font-semibold outline-none ${tokens.contextSelect}`}
+          <button
+            type="button"
+            data-testid="tutor-books-drawer-toggle"
+            onClick={() => setShowBookDrawer((p) => !p)}
+            className={`ml-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+              showBookDrawer ? tokens.accentSoftBox : tokens.headerButton
+            }`}
           >
-            <option value="">All Chapters (General)</option>
-            {availableChapters.map((c) => (
-              <option key={c.id} value={c.title}>
-                {c.title}
-              </option>
-            ))}
-          </select>
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Books ({indexedBooks.length})</span>
+          </button>
         </div>
 
-        {/* AI IMAGE & VISUAL STUDIO TAB */}
+        {/* Diagram & Study PDF Studio Tab */}
         {tutorMode === 'diagram' ? (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6">
             <div className="max-w-4xl mx-auto space-y-5">
-              <div
-                className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${tokens.cardSurface} ${tokens.cardBorder}`}
-              >
+              <div className={`p-5 sm:p-6 rounded-3xl border space-y-4 ${tokens.cardSurface} ${tokens.cardBorder}`}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className={`text-base sm:text-lg font-extrabold ${tokens.headerTitle}`}>
-                        AI Study PDF &amp; Diagram Studio
+                        Offline STEM Diagram &amp; Study PDF Studio
                       </h2>
                       <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${tokens.accentSoftBox}`}>
-                        Topic PDF + Labeled STEM Vector Diagrams
+                        100% Local • No API Key Required
                       </span>
                     </div>
                     <p className={`text-xs mt-1 ${tokens.headerSubtitle}`}>
-                      Generate a complete downloadable Study PDF or crisp labeled STEM vector diagram/mind map for any topic. Need photorealistic, cinematic, 3D, or anime AI raster art? Use Image Studio.
+                      Generate crisp labeled Biology SVG diagrams and curriculum-grounded Study Guide PDFs directly in your browser.
                     </p>
                   </div>
                   <button
@@ -2155,143 +2317,100 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 cursor-pointer ${tokens.headerButton}`}
                   >
                     <ImageIcon className="w-3.5 h-3.5" />
-                    <span>Open Photorealistic Image Studio</span>
+                    <span>NEXORA Image Pro</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
 
-                {/* 8 Visual Style Modes */}
-                <div className="space-y-1.5">
-                  <span className={`text-[11px] font-bold uppercase tracking-wider ${tokens.metaText}`}>
-                    Visual Category
-                  </span>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {VISUAL_STYLE_OPTIONS.map((opt) => {
-                      const active = visualStyleMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setVisualStyleMode(opt.id)}
-                          className={`px-3 py-2 rounded-xl text-left text-xs transition-all cursor-pointer border ${
-                            active
-                              ? `${tokens.sendButton} border-transparent shadow-sm`
-                              : `${tokens.contextSelect} hover:opacity-90`
-                          }`}
-                        >
-                          <div className="font-bold truncate">{opt.label}</div>
-                          <div className={`text-[10px] truncate ${active ? 'opacity-85' : tokens.metaText}`}>
-                            {opt.shortDesc}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Prompt Input + Topic PDF + Image Actions */}
-                <div className="space-y-2.5">
-                  <div className="flex flex-col lg:flex-row gap-2">
-                    <input
-                      type="text"
-                      data-testid="studio-topic-input"
-                      aria-label="Enter any topic to make a PDF or image"
-                      value={diagramPrompt}
-                      onChange={(e) => setDiagramPrompt(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleGenerateDiagram();
-                        }
-                      }}
-                      placeholder="Enter any topic (e.g. Solar System, Photosynthesis, Ohm's Law, French Revolution)..."
-                      className={`flex-1 px-4 py-2.5 rounded-xl text-xs sm:text-sm outline-none ${tokens.contextSelect}`}
-                    />
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        data-testid="studio-generate-image-btn"
-                        disabled={diagramLoading}
-                        onClick={() => handleGenerateDiagram()}
-                        className={`px-4 py-2.5 rounded-xl text-xs font-bold shadow-md flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${tokens.sendButton}`}
-                      >
-                        <ImageIcon className={`w-4 h-4 ${diagramLoading ? 'animate-pulse' : ''}`} />
-                        <span>{diagramLoading ? 'Making Image...' : 'Make Image'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="studio-make-pdf-btn"
-                        disabled={topicPdfLoading}
-                        onClick={() => handleGenerateTopicPdf()}
-                        className={`px-4 py-2.5 rounded-xl text-xs font-bold shadow-md flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${tokens.primaryBadgeBtn}`}
-                      >
-                        <FileDown className={`w-4 h-4 ${topicPdfLoading ? 'animate-bounce' : ''}`} />
-                        <span>{topicPdfLoading ? 'Making PDF...' : 'Make Topic PDF'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="studio-make-both-btn"
-                        disabled={diagramLoading || topicPdfLoading}
-                        onClick={() => handleGenerateTopicPdfAndImage()}
-                        className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${tokens.accentSoftBox}`}
-                      >
-                        <Wand2 className="w-3.5 h-3.5" />
-                        <span>Make Both</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="Select image aspect ratio"
-                      value={visualAspectRatio}
-                      onChange={(e) => setVisualAspectRatio(e.target.value as AiAspectRatio)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold outline-none ${tokens.contextSelect}`}
-                    >
-                      {(Object.keys(ASPECT_RATIO_DIMENSIONS) as AiAspectRatio[]).map((ratio) => (
-                        <option key={ratio} value={ratio}>
-                          Ratio: {ASPECT_RATIO_DIMENSIONS[ratio].label}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      aria-label="Select export PNG resolution"
-                      value={visualResolution}
-                      onChange={(e) => setVisualResolution(e.target.value as AiResolutionPreset)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold outline-none ${tokens.contextSelect}`}
-                    >
-                      <option value="1K">Export: 1K High-DPI PNG (from SVG)</option>
-                      <option value="2K">Export: 2K High-DPI PNG (from SVG)</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Preset Ideas */}
-                <div className="flex flex-wrap gap-2">
+                {/* Preset Biology/STEM Diagram chips */}
+                <div className="flex flex-wrap gap-1.5">
                   {[
-                    { label: 'Ray Diagram: Convex Lens Focus', style: 'diagram' as AiVisualStyleMode },
-                    { label: 'Mind Map: Periodic Table Trends', style: 'mind_map' as AiVisualStyleMode },
-                    { label: 'Poster: Water Conservation Cycle', style: 'poster' as AiVisualStyleMode },
-                    { label: '3D Concept: DNA Double Helix', style: 'concept_3d' as AiVisualStyleMode },
-                    { label: 'Chart: Electromagnetic Spectrum Wavelengths', style: 'chart' as AiVisualStyleMode },
+                    'Plant Cell',
+                    'Animal Cell',
+                    'Human Heart',
+                    'Nephron',
+                    'Mitochondria',
+                    'Photosynthesis Leaf Cross Section',
+                    'Neuron',
                   ].map((preset) => (
                     <button
-                      key={preset.label}
+                      key={preset}
                       type="button"
-                      disabled={diagramLoading}
-                      onClick={() => handleGenerateDiagram(preset.label, { overrideStyle: preset.style })}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${tokens.followUpChip}`}
+                      onClick={() => {
+                        setDiagramPrompt(preset);
+                        handleGenerateDiagram(preset);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${tokens.headerButton}`}
                     >
-                      {preset.label}
+                      {preset}
                     </button>
                   ))}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {VISUAL_STYLE_OPTIONS.slice(0, 4).map((opt) => {
+                    const active = visualStyleMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setVisualStyleMode(opt.id)}
+                        className={`px-3 py-2 rounded-xl text-left text-xs transition-all cursor-pointer border ${
+                          active
+                            ? `${tokens.sendButton} border-transparent shadow-sm`
+                            : `${tokens.contextSelect}`
+                        }`}
+                      >
+                        <div className="font-bold truncate">{opt.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col lg:flex-row gap-2">
+                  <input
+                    type="text"
+                    data-testid="studio-topic-input"
+                    value={diagramPrompt}
+                    onChange={(e) => setDiagramPrompt(e.target.value)}
+                    placeholder="Enter topic e.g. Plant Cell, Human Heart, Refraction, Newton's Laws..."
+                    className={`flex-1 px-4 py-2.5 rounded-xl text-xs sm:text-sm outline-none ${tokens.contextSelect}`}
+                  />
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="studio-generate-image-btn"
+                      onClick={() => handleGenerateDiagram()}
+                      className={`px-4 py-2.5 rounded-xl text-xs font-bold shadow-md flex items-center justify-center gap-1.5 cursor-pointer ${tokens.sendButton}`}
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                      <span>Render SVG Diagram</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="studio-make-pdf-btn"
+                      onClick={() => handleGenerateTopicPdf()}
+                      className={`px-4 py-2.5 rounded-xl text-xs font-bold shadow-md flex items-center justify-center gap-1.5 cursor-pointer ${tokens.primaryBadgeBtn}`}
+                    >
+                      <FileDown className="w-4 h-4" />
+                      <span>Build Study Guide PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="studio-make-both-btn"
+                      onClick={handleGenerateTopicPdfAndImage}
+                      className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${tokens.accentSoftBox}`}
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>Both</span>
+                    </button>
+                  </div>
                 </div>
 
                 {(diagramError || topicPdfError) && (
                   <div
                     role="alert"
-                    className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-200 flex items-center gap-2"
+                    className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2"
                   >
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{diagramError || topicPdfError}</span>
@@ -2306,16 +2425,11 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className={`font-extrabold text-base ${tokens.headerTitle}`}>
-                          Study PDF: {topicPdfResult.topic}
-                        </h3>
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${tokens.accentSoftBox}`}>
-                          Ready to Download
-                        </span>
-                      </div>
+                      <h3 className={`font-extrabold text-base ${tokens.headerTitle}`}>
+                        Study Guide: {topicPdfResult.topic}
+                      </h3>
                       <p className={`text-xs mt-0.5 ${tokens.headerSubtitle}`}>
-                        Structured concept breakdown, key formulas, examples &amp; revision Q&amp;A
+                        Synthesized by {topicPdfResult.model}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2326,7 +2440,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                         className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${tokens.primaryBadgeBtn}`}
                       >
                         <FileDown className="w-3.5 h-3.5" />
-                        <span>Download PDF (.pdf)</span>
+                        <span>Download PDF</span>
                       </button>
                       <button
                         type="button"
@@ -2337,26 +2451,10 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                         <FileText className="w-3.5 h-3.5" />
                         <span>Markdown (.md)</span>
                       </button>
-                      {!diagramResult && (
-                        <button
-                          type="button"
-                          disabled={diagramLoading}
-                          onClick={() => handleGenerateDiagram(topicPdfResult.topic)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 ${tokens.accentSoftBox}`}
-                        >
-                          <ImageIcon className="w-3.5 h-3.5" />
-                          <span>Make Image Too</span>
-                        </button>
-                      )}
                     </div>
                   </div>
-                  <div
-                    className={`p-4 rounded-2xl border max-h-[380px] overflow-y-auto text-xs sm:text-sm ${tokens.assistantBubble}`}
-                  >
-                    <MathRenderer
-                      content={topicPdfResult.markdown}
-                      isDarkSurface={chatTheme.isDarkSurface}
-                    />
+                  <div className={`p-4 rounded-2xl border max-h-[380px] overflow-y-auto text-xs sm:text-sm ${tokens.assistantBubble}`}>
+                    <MathRenderer content={topicPdfResult.markdown} isDarkSurface={chatTheme.isDarkSurface} />
                   </div>
                 </div>
               )}
@@ -2368,41 +2466,23 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className={`font-extrabold text-base ${tokens.headerTitle}`}>
-                          {diagramResult.title}
-                        </h3>
-                        {diagramResult.isEdited && (
-                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${tokens.accentSoftBox}`}>
-                            Modified
-                          </span>
-                        )}
-                      </div>
-                      <p className={`text-xs mt-0.5 ${tokens.headerSubtitle}`}>
-                        {diagramResult.summary}
-                      </p>
+                      <h3 className={`font-extrabold text-base ${tokens.headerTitle}`}>
+                        {diagramResult.title}
+                      </h3>
+                      <p className={`text-xs mt-0.5 ${tokens.headerSubtitle}`}>{diagramResult.summary}</p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={diagramLoading}
-                        onClick={() => handleGenerateDiagram(diagramResult.prompt || diagramResult.title)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 ${tokens.headerButton}`}
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${diagramLoading ? 'animate-spin' : ''}`} />
-                        <span>Generate Another</span>
-                      </button>
                       <button
                         type="button"
                         onClick={handleDownloadDiagramPng}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${tokens.primaryBadgeBtn}`}
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Export {diagramResult.resolution || visualResolution} PNG</span>
+                        <span>Export PNG</span>
                       </button>
                       <button
                         type="button"
-                        onClick={handleDownloadDiagramSvg}
+                        onClick={() => handleDownloadDiagramSvg()}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${tokens.headerButton}`}
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -2410,70 +2490,16 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                       </button>
                     </div>
                   </div>
-
-                  {diagramResult.imageUrl ? (
-                    <div
-                      data-testid="diagram-image-preview"
-                      className="w-full rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 flex items-center justify-center p-2"
-                    >
-                      <img
-                        src={diagramResult.imageUrl}
-                        alt={diagramResult.title}
-                        className="max-w-full max-h-[70vh] object-contain rounded-xl"
-                      />
-                    </div>
-                  ) : diagramResult.svgCode ? (
+                  {diagramResult.svgCode && (
                     <div
                       data-testid="diagram-svg-preview"
-                      className="w-full rounded-2xl overflow-hidden border border-slate-800 bg-slate-950"
+                      className="w-full rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 p-3 flex items-center justify-center"
                       dangerouslySetInnerHTML={{ __html: diagramResult.svgCode }}
                     />
-                  ) : null}
-
-                  {diagramResult.caption && (
-                    <p className={`text-xs font-mono font-semibold text-center ${tokens.accentText}`}>
-                      {diagramResult.caption}
-                    </p>
                   )}
-
-                  {/* Modify / Edit Generated Visual */}
-                  <div className={`pt-3 border-t space-y-2 ${tokens.composerBarBorder}`}>
-                    <label
-                      htmlFor="visual-modify-input"
-                      className={`block text-[11px] font-bold uppercase tracking-wider ${tokens.metaText}`}
-                    >
-                      Modify or Refine This Visual
-                    </label>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        id="visual-modify-input"
-                        type="text"
-                        value={visualEditPrompt}
-                        onChange={(e) => setVisualEditPrompt(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleGenerateDiagram(undefined, { isEdit: true });
-                          }
-                        }}
-                        placeholder="e.g. Add Hindi labels, change color palette to emerald, or zoom in on the core mechanism..."
-                        className={`flex-1 px-3.5 py-2 rounded-xl text-xs outline-none ${tokens.contextSelect}`}
-                      />
-                      <button
-                        type="button"
-                        disabled={diagramLoading || !visualEditPrompt.trim()}
-                        onClick={() => handleGenerateDiagram(undefined, { isEdit: true })}
-                        className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 ${tokens.sendButton}`}
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>{diagramLoading ? 'Applying Edit...' : 'Apply Modification'}</span>
-                      </button>
-                    </div>
-                  </div>
                 </div>
               )}
 
-              {/* Session Generated Visuals History */}
               {generatedGallery.length > 1 && (
                 <div className={`p-4 rounded-3xl border space-y-3 ${tokens.cardSurface} ${tokens.cardBorder}`}>
                   <p className={`text-xs font-bold ${tokens.headerTitle}`}>
@@ -2485,16 +2511,11 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                         key={item.id || item.title}
                         type="button"
                         onClick={() => setDiagramResult(item)}
-                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                          diagramResult?.id === item.id
-                            ? `${tokens.accentSoftBox} border-indigo-500`
-                            : `${tokens.contextSelect}`
+                        className={`p-2.5 rounded-xl border text-left cursor-pointer ${
+                          diagramResult?.id === item.id ? tokens.accentSoftBox : tokens.contextSelect
                         }`}
                       >
                         <p className="text-[11px] font-bold truncate">{item.title}</p>
-                        <p className={`text-[10px] truncate ${tokens.metaText}`}>
-                          {item.styleMode || 'diagram'} • {item.aspectRatio || '16:9'}
-                        </p>
                       </button>
                     ))}
                   </div>
@@ -2504,33 +2525,155 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
           </div>
         ) : (
           <>
-            {/* API Error Banner */}
-            {apiError && (
+            {/* Honest Module Disclosure Banner for AI Pro */}
+            {activeModuleMeta.honestNotice && (
               <div
-                className={`mx-4 sm:mx-6 mt-3 p-3.5 rounded-2xl border flex items-start justify-between gap-3 text-xs shrink-0 ${tokens.errorBubble}`}
+                data-testid="nexora-aipro-disclosure"
+                className="mx-4 sm:mx-6 mt-2.5 px-3.5 py-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs flex items-start gap-2 text-indigo-900 dark:text-indigo-200 shrink-0"
               >
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <Cpu className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-400" />
+                <span>{activeModuleMeta.honestNotice}</span>
+              </div>
+            )}
+
+            {/* Book Intelligence Manager Drawer */}
+            {showBookDrawer && (
+              <div
+                data-testid="book-intelligence-drawer"
+                className={`mx-4 sm:mx-6 mt-3 p-4 rounded-2xl border space-y-3 shrink-0 max-h-72 overflow-y-auto ${tokens.cardSurface} ${tokens.cardBorder}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="font-bold">AI Assistant Notice</p>
-                    <p className="mt-0.5 leading-relaxed">{apiError}</p>
+                    <h4 className={`text-xs sm:text-sm font-extrabold flex items-center gap-2 ${tokens.headerTitle}`}>
+                      <BookOpen className="w-4 h-4 text-indigo-500" />
+                      <span>NEXORA Book Intelligence — Persistent Indexed Textbooks ({indexedBooks.length})</span>
+                    </h4>
+                    <p className={`text-[11px] ${tokens.metaText}`}>
+                      Upload PDFs or study notes (.pdf, .txt, .md, .csv). Books stay saved in IndexedDB across reloads and provide verified chapter &amp; page citations.
+                    </p>
                   </div>
-                </div>
-                {lastFailedPayload && (
                   <button
                     type="button"
-                    onClick={handleRetryFailed}
-                    disabled={isLoading}
-                    className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] flex items-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                    onClick={() => setShowBookDrawer(false)}
+                    className={`p-1 rounded-lg cursor-pointer ${tokens.headerButton}`}
+                    aria-label="Close book manager"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Retry</span>
+                    <X className="w-4 h-4" />
                   </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={bookTitleInput}
+                    onChange={(e) => setBookTitleInput(e.target.value)}
+                    placeholder="Optional Book Title (e.g. Concise Physics Class 9)"
+                    className={`flex-1 px-3 py-2 rounded-xl text-xs outline-none ${tokens.contextSelect}`}
+                  />
+                  <button
+                    type="button"
+                    data-testid="book-intel-upload-btn"
+                    onClick={() => bookFileInputRef.current?.click()}
+                    disabled={Boolean(bookIngestProgress)}
+                    className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 ${tokens.sendButton}`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{bookIngestProgress ? `${bookIngestProgress.percent}% Indexing...` : 'Upload & Index PDF / Notes'}</span>
+                  </button>
+                </div>
+
+                {bookIngestProgress && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] font-semibold">
+                      <span>{bookIngestProgress.message}</span>
+                      <span>{bookIngestProgress.percent}%</span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-600 transition-all"
+                        style={{ width: `${bookIngestProgress.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {bookUploadError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200">
+                    {bookUploadError}
+                  </div>
+                )}
+
+                {bookUploadSuccess && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-200">
+                    {bookUploadSuccess}
+                  </div>
+                )}
+
+                {indexedBooks.length === 0 ? (
+                  <p className={`text-xs py-1 ${tokens.metaText}`}>
+                    No textbooks indexed yet. Upload a PDF or notes file above to cite exact chapters and page numbers in your answers.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {indexedBooks.map((book) => (
+                      <div
+                        key={book.id}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${tokens.contextSelect}`}
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold truncate">{book.title}</p>
+                          <p className={`text-[10px] truncate ${tokens.metaText}`}>
+                            {book.totalPages} {book.totalPages === 1 ? 'section' : 'pages'} • {book.chunkCount} chunks • {book.sourceType === 'admin_shared' ? 'Admin Shared' : 'Local IndexedDB'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveModule('book_intelligence');
+                              setInputText(`Summarize key definitions and concepts from ${book.title}`);
+                              setShowBookDrawer(false);
+                              chatInputRef.current?.focus();
+                            }}
+                            className="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            Ask
+                          </button>
+                          {book.sourceType !== 'admin_shared' && (
+                            <button
+                              type="button"
+                              aria-label={`Remove ${book.title}`}
+                              onClick={() => void deleteUserIndexedBook(book.id)}
+                              className="p-1 text-rose-500 hover:bg-rose-500/10 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
 
-            {/* Text-to-Speech Browser Capability Notice */}
+            {/* Friendly Tutor Notice Banner */}
+            {apiError && (
+              <div
+                data-testid="chatbot-api-error-banner"
+                className={`mx-4 sm:mx-6 mt-3 p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-xs shrink-0 ${tokens.errorBubble}`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{apiError}</span>
+                </div>
+                <button type="button" onClick={() => setApiError(null)} className="p-1 rounded-lg cursor-pointer">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Voice Notice */}
             {ttsNotice && (
               <div
                 role="status"
@@ -2541,24 +2684,17 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                   <VolumeX className="w-4 h-4 shrink-0" />
                   <span>{ttsNotice}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setTtsNotice(null)}
-                  aria-label="Dismiss voice notice"
-                  className="p-1 rounded-lg hover:bg-black/10 cursor-pointer"
-                >
+                <button type="button" onClick={() => setTtsNotice(null)} className="p-1 rounded-lg cursor-pointer">
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
 
             {/* Messages Stream */}
-            <div
-              ref={messagesContainerRef}
-              className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 space-y-6"
-            >
+            <div ref={messagesContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 space-y-6">
               {currentConv.messages.map((msg) => {
                 const isUser = msg.sender === 'user';
+                const isBookmarked = learningMemory.savedQuestions.some((sq) => sq.questionId === msg.id);
 
                 return (
                   <div
@@ -2566,17 +2702,58 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                     className={`flex gap-3 max-w-3xl min-w-0 ${isUser ? 'ml-auto flex-row-reverse' : 'mr-auto'}`}
                   >
                     {!isUser && (
-                      <div
-                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-sm mt-1 ${tokens.assistantAvatar}`}
-                      >
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-sm mt-1 ${tokens.assistantAvatar}`}>
                         <Sparkles className="w-4 h-4" />
                       </div>
                     )}
 
                     <div className={`space-y-2 min-w-0 max-w-full ${isUser ? 'items-end' : 'items-start'}`}>
-                      {msg.imageUrl && (
-                        <div className={`overflow-hidden rounded-2xl border max-w-xs shadow-md ${tokens.cardBorder}`}>
-                          <img src={msg.imageUrl} alt="Uploaded question" className="w-full object-cover" />
+                      {(msg.attachedImages?.length || msg.imageUrl) && (
+                        <div className={`flex flex-wrap gap-2 ${isUser ? 'justify-end' : 'justify-start'}`}>
+                          {(msg.attachedImages?.length ? msg.attachedImages : [msg.imageUrl!]).map(
+                            (imgSrc, imgIdx) => (
+                              <div
+                                key={`${msg.id}-img-${imgIdx}`}
+                                className={`overflow-hidden rounded-2xl border max-w-[220px] shadow-md ${tokens.cardBorder}`}
+                              >
+                                <img
+                                  src={imgSrc}
+                                  alt={`Uploaded question ${imgIdx + 1}`}
+                                  className="w-full max-h-48 object-cover"
+                                />
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+
+                      {msg.attachedFileNames && msg.attachedFileNames.length > 0 && (
+                        <div className={`flex flex-wrap gap-1.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
+                          {msg.attachedFileNames.map((fname, fIdx) => (
+                            <span
+                              key={`${msg.id}-doc-${fIdx}`}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold border ${tokens.accentSoftBox}`}
+                            >
+                              <FileText className="w-3 h-3 shrink-0" />
+                              <span className="truncate max-w-[180px]">{fname}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {!isUser && msg.engineBadge && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${tokens.accentSoftBox}`}>
+                            {msg.engineBadge}
+                          </span>
+                          {msg.citations?.map((cit, cIdx) => (
+                            <span
+                              key={cIdx}
+                              className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[10px] font-bold"
+                            >
+                              {cit.sourceLabel}
+                            </span>
+                          ))}
                         </div>
                       )}
 
@@ -2598,16 +2775,91 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                           />
                         )}
 
-                        {msg.isError && lastFailedPayload?.errorMsgId === msg.id && (
-                          <button
-                            type="button"
-                            onClick={handleRetryFailed}
-                            disabled={isLoading}
-                            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                        {/* Honest AI Pro Notice inside bubble if present */}
+                        {!isUser && msg.honestDisclosure && (
+                          <p className={`mt-3 pt-2 border-t text-[11px] opacity-80 ${tokens.cardBorder}`}>
+                            {msg.honestDisclosure}
+                          </p>
+                        )}
+
+                        {/* Inline Biology SVG Diagram Card */}
+                        {!isUser && msg.svgDiagram && (
+                          <div
+                            data-testid="chatbot-inline-svg"
+                            className="mt-4 p-3 rounded-2xl bg-slate-950 border border-slate-800 space-y-2"
                           >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Retry Question</span>
-                          </button>
+                            <div className="flex items-center justify-between text-xs text-slate-200 font-bold">
+                              <span>{msg.diagramTitle || 'Labeled STEM Diagram'}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadDiagramSvg(msg.svgDiagram, msg.diagramTitle)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>SVG</span>
+                              </button>
+                            </div>
+                            <div
+                              className="w-full overflow-x-auto flex justify-center"
+                              dangerouslySetInnerHTML={{ __html: msg.svgDiagram }}
+                            />
+                          </div>
+                        )}
+
+                        {/* Interactive Practice Questions */}
+                        {!isUser && msg.practiceQuestions && msg.practiceQuestions.length > 0 && (
+                          <div className="mt-4 space-y-3 pt-3 border-t border-slate-200/30">
+                            {msg.practiceQuestions.map((pq, pIdx) => {
+                              const pKey = `${msg.id}__${pq.id}`;
+                              const picked = practiceSelections[pKey];
+                              const checked = practiceChecked[pKey];
+                              const rightIdx = Number(pq.correctAnswer);
+                              return (
+                                <div
+                                  key={pq.id}
+                                  className="p-3 rounded-xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 space-y-2 text-xs"
+                                >
+                                  <p className="font-bold">
+                                    Q{pIdx + 1}. {pq.text}
+                                  </p>
+                                  {pq.options && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                      {pq.options.map((opt, oIdx) => {
+                                        const isPicked = picked === oIdx;
+                                        const isRight = oIdx === rightIdx;
+                                        return (
+                                          <button
+                                            key={oIdx}
+                                            type="button"
+                                            disabled={checked}
+                                            onClick={() => handleSelectPracticeOption(msg.id, pq, oIdx)}
+                                            className={`text-left px-2.5 py-2 rounded-lg border font-semibold flex items-center justify-between gap-2 cursor-pointer ${
+                                              checked
+                                                ? isRight
+                                                  ? 'bg-emerald-500/20 border-emerald-500 text-emerald-700 dark:text-emerald-200'
+                                                  : isPicked
+                                                  ? 'bg-rose-500/20 border-rose-500 text-rose-700 dark:text-rose-200'
+                                                  : 'opacity-65 border-transparent'
+                                                : 'hover:border-indigo-400 border-black/10 dark:border-white/10'
+                                            }`}
+                                          >
+                                            <span>{String.fromCharCode(65 + oIdx)}. {opt}</span>
+                                            {checked && isRight && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
+                                            {checked && isPicked && !isRight && <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                  {checked && (
+                                    <p className="text-[11px] opacity-90 pt-1">
+                                      <strong>Explanation:</strong> {pq.explanation}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
 
@@ -2623,30 +2875,41 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                             >
                               {copiedId === msg.id ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                             </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                toggleBookmarkQuestion({
+                                  id: msg.id,
+                                  questionText: msg.content.split('\n')[0]?.slice(0, 120) || 'Saved Answer',
+                                  subjectId: chatSubject,
+                                  chapterTitle: chatChapter || undefined,
+                                  answerSummary: msg.content.slice(0, 300),
+                                })
+                              }
+                              aria-label="Bookmark answer"
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold cursor-pointer ${
+                                isBookmarked ? tokens.accentSoftBox : tokens.copyButton
+                              }`}
+                            >
+                              <Bookmark className="w-3 h-3" />
+                              <span>{isBookmarked ? 'Saved' : 'Save'}</span>
+                            </button>
+
                             {speakingMessageId === msg.id ? (
                               <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
                                   onClick={() => handleToggleMessageSpeech(msg.id, msg.content)}
-                                  aria-label={speechState === 'paused' ? 'Resume reading' : 'Pause reading'}
-                                  data-testid={`chatbot-tts-pause-${msg.id}`}
-                                  title={speechState === 'paused' ? 'Resume reading' : 'Pause reading'}
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold transition-colors cursor-pointer ${tokens.accentSoftBox}`}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold cursor-pointer ${tokens.accentSoftBox}`}
                                 >
-                                  {speechState === 'paused' ? (
-                                    <Play className="w-3 h-3" />
-                                  ) : (
-                                    <Pause className="w-3 h-3" />
-                                  )}
+                                  {speechState === 'paused' ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
                                   <span>{speechState === 'paused' ? 'Resume' : 'Pause'}</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={stopSpeech}
-                                  aria-label="Stop reading"
-                                  data-testid={`chatbot-tts-stop-${msg.id}`}
-                                  title="Stop reading"
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold transition-colors cursor-pointer bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold cursor-pointer bg-rose-500/15 text-rose-600"
                                 >
                                   <Square className="w-2.5 h-2.5 fill-current" />
                                   <span>Stop</span>
@@ -2654,10 +2917,7 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                                 <button
                                   type="button"
                                   onClick={handleCycleSpeechRate}
-                                  aria-label={`Change reading speed (${speechRate}x)`}
-                                  data-testid={`chatbot-tts-rate-${msg.id}`}
-                                  title="Cycle voice speed"
-                                  className={`px-1.5 py-0.5 rounded-md font-bold transition-colors cursor-pointer ${tokens.copyButton}`}
+                                  className={`px-1.5 py-0.5 rounded-md font-bold cursor-pointer ${tokens.copyButton}`}
                                 >
                                   {speechRate}x
                                 </button>
@@ -2667,58 +2927,36 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                                 type="button"
                                 disabled={!ttsSupported}
                                 onClick={() => handleToggleMessageSpeech(msg.id, msg.content)}
-                                aria-label="Listen to explanation"
                                 data-testid={`chatbot-tts-btn-${msg.id}`}
-                                title={
-                                  ttsSupported
-                                    ? 'Listen to this explanation using Text-to-Speech'
-                                    : 'Text-to-speech is not supported in this browser'
-                                }
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold transition-colors cursor-pointer disabled:opacity-40 ${tokens.copyButton}`}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold cursor-pointer disabled:opacity-40 ${tokens.copyButton}`}
                               >
                                 <Volume2 className="w-3 h-3" />
                                 <span>Listen</span>
                               </button>
                             )}
-                            {msg.id !== 'm-1' && currentConv.messages.some((m) => m.sender === 'user') && (
-                              <button
-                                type="button"
-                                disabled={isLoading}
-                                onClick={() => handleRegenerateMessage(msg.id)}
-                                aria-label="Regenerate response"
-                                title="Regenerate answer"
-                                className={`p-0.5 rounded transition-colors cursor-pointer disabled:opacity-40 ${tokens.copyButton}`}
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              data-testid="chatbot-visualize-btn"
-                              disabled={diagramLoading}
-                              onClick={() => {
-                                const plain = msg.content.replace(/[*#$`]/g, '').slice(0, 140).trim();
-                                stopSpeech();
-                                setTutorMode('diagram');
-                                void handleGenerateDiagram(`Clear labeled STEM diagram illustrating: ${plain}`);
-                              }}
-                              title="Create visual diagram from this answer"
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold transition-colors cursor-pointer disabled:opacity-40 ${tokens.accentSoftBox}`}
-                            >
-                              <Shapes className="w-3 h-3" />
-                              <span>Visualize Concept</span>
-                            </button>
+
                             <button
                               type="button"
                               data-testid={`chatbot-msg-pdf-btn-${msg.id}`}
                               onClick={() => handleExportSingleMessagePdf(msg)}
-                              aria-label="Save answer as PDF"
-                              title="Download this explanation as a study PDF"
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold transition-colors cursor-pointer ${tokens.copyButton}`}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold cursor-pointer ${tokens.copyButton}`}
                             >
                               <FileDown className="w-3 h-3" />
                               <span>Save PDF</span>
                             </button>
+
+                            {msg.id.startsWith('bot-') && (
+                              <button
+                                type="button"
+                                disabled={isLoading}
+                                data-testid={`chatbot-regenerate-btn-${msg.id}`}
+                                onClick={() => handleRegenerateResponse(msg.id)}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-bold cursor-pointer disabled:opacity-40 ${tokens.copyButton}`}
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>Regenerate</span>
+                              </button>
+                            )}
                           </>
                         )}
                       </div>
@@ -2729,9 +2967,8 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
                             <button
                               key={sIdx}
                               type="button"
-                              disabled={isLoading}
-                              onClick={() => sendMessage(sug)}
-                              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors text-left disabled:opacity-50 cursor-pointer ${tokens.followUpChip}`}
+                              onClick={() => void sendMessage(sug)}
+                              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors text-left cursor-pointer ${tokens.followUpChip}`}
                             >
                               <span>{sug}</span>
                               <ArrowRight className="w-3 h-3 shrink-0" />
@@ -2746,85 +2983,64 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
 
               {isLoading && (
                 <div className="flex gap-3 max-w-3xl mr-auto min-w-0">
-                  <div
-                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-1 ${tokens.assistantAvatar}`}
-                  >
+                  <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-1 ${tokens.assistantAvatar}`}>
                     <Sparkles className="w-4 h-4 animate-spin" />
                   </div>
-                  <div
-                    className={`p-4 sm:p-5 rounded-2xl text-xs sm:text-sm space-y-3 min-w-0 max-w-full ${tokens.loadingCard}`}
-                  >
-                    {streamingPreview && (
-                      <div className="leading-relaxed break-words overflow-x-auto">
-                        <MathRenderer
-                          content={streamingPreview}
-                          isDarkSurface={chatTheme.isDarkSurface}
-                        />
-                      </div>
-                    )}
-                    <div className={`flex flex-wrap items-center gap-2 text-xs ${tokens.metaText}`}>
-                      <span>{getThinkingStageLabel(thinkingElapsedMs, thinkingStage, Boolean(streamingPreview))}</span>
-                      {thinkingElapsedMs >= 5000 && (
-                        <span className="font-mono text-[11px]">
-                          ({formatElapsedThinkingTime(thinkingElapsedMs)})
-                        </span>
-                      )}
-                    </div>
+                  <div className={`p-4 rounded-2xl text-xs flex items-center gap-3 ${tokens.loadingCard}`}>
+                    <span>{statusLabel}</span>
+                    <button
+                      type="button"
+                      onClick={handleStopGenerating}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-500 font-bold hover:bg-rose-500/25 cursor-pointer"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>Stop</span>
+                    </button>
                   </div>
                 </div>
               )}
-
-              <div />
             </div>
 
-            {/* Attachment Preview */}
-            {selectedFile && (
+            {/* Multi-Attachment Inline Previews */}
+            {attachments.length > 0 && (
               <div
-                className={`px-4 sm:px-6 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 shrink-0 ${tokens.contextBarBg} ${tokens.composerBarBorder}`}
+                data-testid="composer-attachments-strip"
+                className={`px-3 sm:px-5 py-2.5 border-t flex items-center gap-2.5 overflow-x-auto shrink-0 ${tokens.contextBarBg} ${tokens.composerBarBorder}`}
               >
-                <div className="flex items-center gap-3">
-                  {selectedFile.isImage ? (
-                    <img src={selectedFile.dataUrl} alt="Attachment" className="w-11 h-11 rounded-lg object-cover border" />
-                  ) : (
-                    <div className={`w-11 h-11 rounded-xl flex items-center justify-center ${tokens.accentSoftBox}`}>
-                      <FileText className="w-5 h-5" />
+                {attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    data-testid={`composer-attachment-chip-${att.id}`}
+                    className={`relative flex items-center gap-2.5 px-2.5 py-2 rounded-xl border shrink-0 max-w-[240px] ${tokens.cardSurface} ${tokens.cardBorder}`}
+                  >
+                    {att.kind === 'image' && att.dataUrl ? (
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        className="w-10 h-10 rounded-lg object-cover border border-slate-300/40 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center border border-indigo-500/30 shrink-0">
+                        <FileText className="w-5 h-5" />
+                      </div>
+                    )}
+                    <div className="min-w-0 pr-5 text-[11px]">
+                      <p className={`font-bold truncate ${tokens.headerTitle}`}>{att.name}</p>
+                      <p className={`truncate ${att.status === 'error' ? 'text-rose-500' : tokens.metaText}`}>
+                        {att.sizeLabel} • {att.statusDetail || 'Ready'}
+                      </p>
                     </div>
-                  )}
-                  <div className="text-xs">
-                    <p className={`font-bold truncate max-w-[220px] sm:max-w-sm ${tokens.headerTitle}`}>
-                      {selectedFile.name}
-                    </p>
-                    <p className={tokens.metaText}>
-                      {selectedFile.sizeLabel} • Ready for AI summarization &amp; solving
-                    </p>
+                    <button
+                      type="button"
+                      data-testid={`remove-attachment-${att.id}`}
+                      aria-label={`Remove ${att.name}`}
+                      onClick={() => handleRemoveAttachment(att.id)}
+                      className="absolute top-1.5 right-1.5 p-1 rounded-lg hover:bg-rose-500/15 text-slate-400 hover:text-rose-500 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isLoading}
-                    onClick={() => sendMessage('Summarize this document into crisp bullet notes & key formulas.')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 ${tokens.primaryBadgeBtn}`}
-                  >
-                    Summarize into Notes
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isLoading}
-                    onClick={() => sendMessage('Create a slide-by-slide study deck outline from this file.')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 ${tokens.sendButton}`}
-                  >
-                    Study Slides
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Remove attachment"
-                    onClick={() => setSelectedFile(null)}
-                    className={`p-1 rounded-lg cursor-pointer ${tokens.composerIconBtn}`}
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
+                ))}
               </div>
             )}
 
@@ -2846,101 +3062,158 @@ Ask subject questions across Mathematics, Science, English, Hindi & Computer Sci
               </div>
             )}
 
-            {/* Input Bar */}
+            {/* Fixed Bottom ChatGPT-Style Composer */}
             <div
-              className={`p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t shrink-0 transition-colors duration-200 ${tokens.composerBarBg} ${tokens.composerBarBorder}`}
+              className={`p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t shrink-0 relative z-20 transition-colors duration-200 ${tokens.composerBarBg} ${tokens.composerBarBorder}`}
             >
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (!isLoading && !inFlightRef.current) {
-                    setContextBanner(null);
-                    void sendMessage();
-                  }
+                  void sendMessage();
                 }}
-                className={`flex items-center gap-2 rounded-2xl p-2 shadow-inner transition-colors duration-200 ${tokens.composerBox}`}
+                className={`flex items-end gap-1.5 sm:gap-2 rounded-2xl p-2 shadow-inner transition-colors duration-200 ${tokens.composerBox}`}
               >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,.md,.csv"
-                  aria-label="Attach image, PDF, Word document, or study notes"
-                  className="hidden"
-                  onChange={handleFileUpload}
-                />
+                {/* Attach Popover Button */}
+                <div className="relative shrink-0" ref={attachMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setShowAttachMenu((prev) => !prev)}
+                    title="Attach Camera photo, Gallery images, or PDF notes"
+                    aria-label="Attach study file or image"
+                    aria-expanded={showAttachMenu}
+                    data-testid="chatbot-attach-btn"
+                    className={`p-2 rounded-xl transition-colors cursor-pointer ${
+                      showAttachMenu ? tokens.accentSoftBox : tokens.composerIconBtn
+                    }`}
+                  >
+                    <Paperclip className="w-5 h-5" />
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Upload image, PDF, DOCX, or TXT study notes"
-                  aria-label="Attach image, PDF, Word document, or study notes"
-                  className={`p-2 rounded-xl transition-colors cursor-pointer ${tokens.composerIconBtn}`}
-                >
-                  <Paperclip className="w-5 h-5" />
-                </button>
+                  {showAttachMenu && (
+                    <div
+                      role="menu"
+                      data-testid="chatbot-attach-menu"
+                      className={`absolute left-0 bottom-12 z-50 w-60 rounded-2xl border shadow-2xl p-1.5 space-y-1 ${tokens.popoverBg} ${tokens.popoverBorder}`}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="attach-option-camera"
+                        onClick={() => {
+                          setShowAttachMenu(false);
+                          cameraInputRef.current?.click();
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center gap-2.5 cursor-pointer ${tokens.popoverItemHover}`}
+                      >
+                        <Camera className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <div>
+                          <div className="font-bold">Take Photo (Camera)</div>
+                          <div className={`text-[10px] ${tokens.metaText}`}>Snap textbook question</div>
+                        </div>
+                      </button>
 
-                <input
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="attach-option-gallery"
+                        onClick={() => {
+                          setShowAttachMenu(false);
+                          galleryInputRef.current?.click();
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center gap-2.5 cursor-pointer ${tokens.popoverItemHover}`}
+                      >
+                        <ImageIcon className="w-4 h-4 text-purple-400 shrink-0" />
+                        <div>
+                          <div className="font-bold">Upload Images (Multi)</div>
+                          <div className={`text-[10px] ${tokens.metaText}`}>PNG, JPG, WEBP up to {MAX_TUTOR_ATTACHMENTS}</div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="attach-option-document"
+                        onClick={() => {
+                          setShowAttachMenu(false);
+                          docInputRef.current?.click();
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center gap-2.5 cursor-pointer ${tokens.popoverItemHover}`}
+                      >
+                        <FolderOpen className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div>
+                          <div className="font-bold">Upload PDF / Notes</div>
+                          <div className={`text-[10px] ${tokens.metaText}`}>Ask questions &amp; summarize</div>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <textarea
                   ref={chatInputRef}
-                  type="text"
+                  rows={1}
                   data-testid="chatbot-prompt-input"
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
-                  placeholder={
-                    isListening
-                      ? 'Listening... speak your study question'
-                      : 'Ask any question across all subjects or attach Image, PDF, DOCX, Notes... (Enter to send)'
-                  }
-                  className={`flex-1 bg-transparent text-xs sm:text-sm outline-none px-2 font-medium ${tokens.composerInput}`}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendMessage();
+                    }
+                  }}
+                  placeholder="Ask anything — ICSE, JEE, math, science, or attach images & PDFs..."
+                  className={`flex-1 bg-transparent text-xs sm:text-sm outline-none px-2 py-2 font-medium resize-none max-h-36 leading-snug ${tokens.composerInput}`}
                 />
 
                 <button
                   type="button"
                   data-testid="chatbot-voice-input-btn"
                   onClick={handleToggleVoiceInput}
-                  disabled={isLoading}
-                  title={
-                    !voiceInputSupported
-                      ? 'Voice input unavailable in this browser'
-                      : isListening
-                      ? 'Stop voice recording'
-                      : 'Speak your question using voice input'
-                  }
-                  aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
-                  className={`p-2 rounded-xl transition-colors cursor-pointer disabled:opacity-40 ${
-                    isListening
-                      ? 'bg-rose-600 text-white animate-pulse'
-                      : tokens.composerIconBtn
+                  disabled={!voiceInputSupported}
+                  title={voiceInputSupported ? 'Voice input' : 'Voice dictation unavailable in this browser'}
+                  aria-label="Voice input"
+                  className={`p-2 rounded-xl transition-colors cursor-pointer disabled:opacity-40 shrink-0 ${
+                    isListening ? 'bg-rose-500 text-white animate-pulse' : tokens.composerIconBtn
                   }`}
                 >
-                  {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  {isListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
                 </button>
 
                 {isLoading ? (
                   <button
-                    key="stop-thinking-btn"
+                    key="stop-generating-btn"
                     type="button"
-                    onClick={handleStopThinking}
-                    aria-label="Stop Thinking"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-md shadow-red-600/20 active:scale-95 transition-colors shrink-0 cursor-pointer"
+                    data-testid="chatbot-stop-btn"
+                    aria-label="Stop generating"
+                    onClick={handleStopGenerating}
+                    className="px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white cursor-pointer shrink-0"
                   >
                     <Square className="w-3.5 h-3.5 fill-current" />
-                    <span>Stop Thinking</span>
+                    <span className="hidden sm:inline">Stop</span>
                   </button>
                 ) : (
                   <button
                     key="send-message-btn"
                     type="submit"
+                    data-testid="chatbot-send-btn"
                     aria-label="Send message"
-                    disabled={!inputText.trim() && !selectedFile}
-                    className={`p-2.5 rounded-xl font-bold hover:opacity-90 active:scale-95 disabled:opacity-40 transition-all cursor-pointer ${tokens.sendButton}`}
+                    disabled={
+                      hasProcessingAttachment || (!inputText.trim() && attachments.length === 0)
+                    }
+                    className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0 ${tokens.sendButton}`}
                   >
-                    <Send className="w-4 h-4" />
+                    <Send className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Send</span>
                   </button>
                 )}
               </form>
-              <div className={`mt-2 flex items-center justify-between text-[10px] px-2 ${tokens.metaText}`}>
-                <span>Step-by-Step AI Reasoning • Supports LaTeX, Images, PDFs, DOCX &amp; Notes</span>
-                <span>{formatAcademicLevelLabel(chatLevel)} Active • {chatTheme.name} Theme</span>
+              <div className={`mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] px-2 ${tokens.metaText}`}>
+                <span data-testid="tutor-connection-status">
+                  AI Tutor • {connectionStateLabel}
+                </span>
+                <span>
+                  Class {chatLevel} • {examPrep} • {tutorBoard} • {answerMode === 'fast' ? 'Fast Answer' : 'Deep Answer'}
+                </span>
               </div>
             </div>
           </>

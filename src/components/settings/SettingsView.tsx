@@ -10,6 +10,10 @@ import {
   ShieldCheck,
   Trash2,
   ArrowRight,
+  Sun,
+  Moon,
+  Sparkles,
+  Waves,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { UserProfile } from '../../types';
@@ -28,6 +32,7 @@ import {
 import { SCHOOL_CLASS_LEVELS, normalizeStudentSchoolClass } from '../../utils/classPortalUtils';
 import { SettingsGoogleHubSection } from './SettingsGoogleHubSection';
 import { ThemeStudioPanel } from './ThemeStudioPanel';
+import { PwaStatusCard } from '../common/PWAInstallButton';
 
 const GOAL_PRESETS = [60, 120, 180, 240];
 
@@ -41,6 +46,7 @@ export const SettingsView: React.FC = () => {
     activeCurriculum,
     dailyStudyGoalMinutes,
     themePreference,
+    saveThemePreference,
     updateProfileSettings,
     clearLocalStudyCache,
     signOutUser,
@@ -398,6 +404,100 @@ export const SettingsView: React.FC = () => {
             </form>
           </section>
 
+          {/* Primary Appearance Mode Selector */}
+          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Appearance Theme
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Switch smoothly between Light, Dark, Midnight Purple, and Ocean — saved to your profile without losing progress.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+              {[
+                {
+                  id: 'light' as const,
+                  title: 'Light Theme',
+                  desc: 'Clean daylight workspace with crisp borders',
+                  icon: Sun,
+                  swatches: ['#ffffff', '#f8fafc', '#4f46e5'],
+                },
+                {
+                  id: 'dark' as const,
+                  title: 'Dark Theme',
+                  desc: 'Deep slate workspace for low-glare focus',
+                  icon: Moon,
+                  swatches: ['#0f172a', '#1e293b', '#818cf8'],
+                },
+                {
+                  id: 'midnight_aurora' as const,
+                  title: 'Midnight Purple',
+                  desc: 'Deep cosmic purple & cyan glass workspace',
+                  icon: Sparkles,
+                  swatches: ['#04091b', '#7c3aed', '#a855f7'],
+                },
+                {
+                  id: 'ocean' as const,
+                  title: 'Ocean Theme',
+                  desc: 'Deep coastal navy-teal & marine sky accents',
+                  icon: Waves,
+                  swatches: ['#041e3a', '#0ea5e9', '#14b8a6'],
+                },
+              ].map((option) => {
+                const Icon = option.icon;
+                const active =
+                  themePreference === option.id ||
+                  (option.id === 'midnight_aurora' && themePreference === 'aurora');
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    data-testid={`settings-theme-${option.id}`}
+                    onClick={() => void saveThemePreference(option.id)}
+                    aria-pressed={active}
+                    className={`text-left p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between gap-3 ${
+                      active
+                        ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40 ring-2 ring-indigo-500/25'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {option.swatches.map((hex) => (
+                          <span
+                            key={hex}
+                            style={{ backgroundColor: hex }}
+                            className="w-4 h-4 rounded-full border border-slate-300/80 dark:border-slate-700 shadow-xs"
+                          />
+                        ))}
+                      </div>
+                      <Icon className={`w-4 h-4 ${active ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400'}`} />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                          {option.title}
+                        </p>
+                        {active && (
+                          <span className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                        {option.desc}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Advanced Mobile-Style NEXORA Theme Studio */}
           <ThemeStudioPanel />
         </div>
@@ -416,7 +516,7 @@ export const SettingsView: React.FC = () => {
               <div className="py-2.5 flex items-center justify-between gap-3">
                 <dt className="text-slate-500 dark:text-slate-400">Status</dt>
                 <dd className="font-semibold text-slate-900 dark:text-slate-100">
-                  {isAuthenticated ? 'Google Verified' : 'Guest Preview'}
+                  {isAuthenticated ? 'Cloud Verified' : 'Guest Preview'}
                 </dd>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-3">
@@ -441,7 +541,7 @@ export const SettingsView: React.FC = () => {
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <LogIn className="w-4 h-4" />
-                  <span>Sign in with Google</span>
+                  <span>Sign In / Register</span>
                 </button>
               )}
 
@@ -517,6 +617,8 @@ export const SettingsView: React.FC = () => {
               )}
             </div>
           </section>
+
+          <PwaStatusCard />
         </div>
       </div>
 

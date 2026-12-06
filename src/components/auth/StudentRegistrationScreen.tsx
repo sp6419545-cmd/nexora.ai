@@ -93,7 +93,7 @@ export const StudentRegistrationScreen: React.FC = () => {
           <div className="text-center space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-xs font-bold">
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Google Account Verified</span>
+              <span>Account Authenticated</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
               Complete Your Student Profile
@@ -142,7 +142,7 @@ export const StudentRegistrationScreen: React.FC = () => {
                   className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center gap-1.5"
                 >
                   <Mail className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Google Email (Verified)</span>
+                  <span>Registered Email</span>
                 </label>
                 <input
                   id="reg-student-email"

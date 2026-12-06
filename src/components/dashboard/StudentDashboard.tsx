@@ -21,7 +21,21 @@ import {
   CheckCircle2,
   Activity,
   Dna,
+  Sparkles,
+  BellRing,
+  CalendarDays,
+  AlertTriangle,
+  Image as ImageIcon,
+  Video,
+  RefreshCw,
+  Loader2,
+  Trophy,
+  Layers,
+  Code2,
+  Gamepad2,
 } from 'lucide-react';
+import { fetchGeminiAiStatus } from '../../services/geminiAiService';
+import type { GeminiAiStatusResponse } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { SUBJECTS, CHAPTERS_DATA } from '../../data/mockData';
 import { StudyTaskStatus, SubjectId } from '../../types';
@@ -46,6 +60,11 @@ import {
   normalizeStudentSchoolClass,
 } from '../../utils/classPortalUtils';
 import { getRewardVisualStyles } from '../../utils/xpStoreUtils';
+import {
+  analyzeWeakTopics,
+  generateAdaptiveWeeklySchedule,
+  getTodayDayIndex,
+} from '../../utils/studyPlannerEngine';
 import { DynamicUserAvatar } from '../common/DynamicUserAvatar';
 import {
   ChartArea,
@@ -95,6 +114,11 @@ export const StudentDashboard: React.FC = () => {
     quizAttempts,
     xpEarnedEvents,
     completedChapterIds,
+    learningMemory,
+    openAiTutorWithContext,
+    leaderboardEntries,
+    flashcardDecks,
+    codingProjects,
   } = useApp();
 
   const [chartTab, setChartTab] = useState<ChartMetricTab>('bar3d');
@@ -104,10 +128,31 @@ export const StudentDashboard: React.FC = () => {
   const [isEditingGoal, setIsEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(String(dailyStudyGoalMinutes));
   const [timerSavedBanner, setTimerSavedBanner] = useState<string | null>(null);
+  const [plannerNotifNote, setPlannerNotifNote] = useState<string | null>(null);
   const [previewNoticeImage, setPreviewNoticeImage] = useState<{
     url: string;
     title: string;
   } | null>(null);
+  const [geminiStatus, setGeminiStatus] = useState<GeminiAiStatusResponse | null>(null);
+  const [geminiStatusLoading, setGeminiStatusLoading] = useState<boolean>(true);
+  const [geminiStatusError, setGeminiStatusError] = useState<string | null>(null);
+
+  const loadGeminiStatus = async () => {
+    setGeminiStatusLoading(true);
+    setGeminiStatusError(null);
+    try {
+      const s = await fetchGeminiAiStatus();
+      setGeminiStatus(s);
+    } catch (err: any) {
+      setGeminiStatusError(err?.message || 'Unable to verify Gemini API status.');
+    } finally {
+      setGeminiStatusLoading(false);
+    }
+  };
+
+  React.useEffect(() => {
+    void loadGeminiStatus();
+  }, []);
 
   const studentClass = normalizeStudentSchoolClass(user.grade, '8');
   const visibleTracks = useMemo(
@@ -133,6 +178,22 @@ export const StudentDashboard: React.FC = () => {
   );
   const heroAvatar = user.equippedRewards?.avatarImageUrl || user.avatar;
   const activeTrackDisplay = formatPortalTrackDisplayName(activeClass);
+
+  const userRank = useMemo(() => {
+    if (!leaderboardEntries || leaderboardEntries.length === 0) return null;
+    const idx = leaderboardEntries.findIndex(
+      (entry) => entry.uid === user.uid || entry.uid === user.id
+    );
+    return idx >= 0 ? idx + 1 : null;
+  }, [leaderboardEntries, user.uid, user.id]);
+
+  const recentCodingProjects = useMemo(() => codingProjects.slice(0, 2), [codingProjects]);
+  const recentFlashcardDecks = useMemo(() => flashcardDecks.slice(0, 2), [flashcardDecks]);
+  const gamingWins =
+    (user.gamingStats?.footballWins || 0) +
+    (user.gamingStats?.carromWins || 0) +
+    (user.gamingStats?.racingWins || 0);
+  const gamingMatches = (user.gamingStats?.footballMatches || 0) + gamingWins;
 
   const canonicalSubjects = useMemo(() => getCanonicalSubjects(SUBJECTS), []);
   const filteredChapters = CHAPTERS_DATA.filter((c) => c.classLevel === effectiveSchoolClass);
@@ -271,6 +332,73 @@ export const StudentDashboard: React.FC = () => {
       : chPct;
   }, [analyticsBundle]);
 
+  const dashboardWeakTopics = useMemo(
+    () =>
+      analyzeWeakTopics({
+        quizAttempts,
+        practiceHistory: learningMemory?.practiceHistory || [],
+        completedChapterIds,
+        classLevel: activeClass || studentClass,
+        chapters: CHAPTERS_DATA,
+        subjects: SUBJECTS,
+      }),
+    [quizAttempts, learningMemory?.practiceHistory, completedChapterIds, activeClass, studentClass]
+  );
+
+  const dashboardAdaptivePlan = useMemo(
+    () =>
+      generateAdaptiveWeeklySchedule({
+        weakTopics: dashboardWeakTopics,
+        dailyGoalMinutes: dailyStudyGoalMinutes || 120,
+        examTarget: isJeeTrack(activeClass) ? 'JEE Main & Adv' : 'ICSE Board',
+        subjects: SUBJECTS,
+      }),
+    [dashboardWeakTopics, dailyStudyGoalMinutes, activeClass]
+  );
+
+  const todaysAdaptiveSessions = useMemo(() => {
+    const todayIdx = getTodayDayIndex();
+    return dashboardAdaptivePlan.sessions.filter((s) => s.dayIndex === todayIdx);
+  }, [dashboardAdaptivePlan]);
+
+  const handleScheduleStudyReminder = async () => {
+    const firstSession = todaysAdaptiveSessions[0];
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setPlannerNotifNote(
+        firstSession
+          ? `Reminder active for ${firstSession.timeSlot}: ${firstSession.subjectName} (${firstSession.topicTitle}).`
+          : 'In-app study reminder active for today.'
+      );
+      return;
+    }
+    try {
+      const permission =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
+      if (permission === 'granted') {
+        new Notification('NEXORA AI — Upcoming Study Session', {
+          body: firstSession
+            ? `${firstSession.timeSlot}: ${firstSession.subjectName} — ${firstSession.topicTitle} (${firstSession.targetMinutes}m)`
+            : 'Time for your scheduled NEXORA study block!',
+        });
+        setPlannerNotifNote('Browser notification reminder enabled & sent for today’s top weak topic.');
+      } else {
+        setPlannerNotifNote(
+          firstSession
+            ? `In-app reminder armed for ${firstSession.timeSlot}: ${firstSession.subjectName}.`
+            : 'In-app study reminder armed.'
+        );
+      }
+    } catch {
+      setPlannerNotifNote(
+        firstSession
+          ? `In-app reminder armed for ${firstSession.timeSlot}: ${firstSession.subjectName}.`
+          : 'In-app study reminder armed.'
+      );
+    }
+  };
+
   return (
     <div data-testid="student-dashboard" className="space-y-8 pb-12">
       {/* SECTION 1: WELCOME BACK */}
@@ -306,6 +434,15 @@ export const StudentDashboard: React.FC = () => {
                       VIP
                     </span>
                   )}
+                  <button
+                    type="button"
+                    data-testid="dashboard-rank-badge"
+                    onClick={() => setActiveView('leaderboard')}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-500/25 border border-indigo-300/30 text-indigo-100 text-[11px] font-extrabold hover:bg-indigo-500/40 transition-colors cursor-pointer"
+                  >
+                    <Trophy className="w-3 h-3 text-amber-300" />
+                    <span>{userRank ? `Rank #${userRank}` : 'Rank --'}</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -334,6 +471,24 @@ export const StudentDashboard: React.FC = () => {
               >
                 <Dna className="w-4 h-4 text-emerald-300" />
                 <span>BIO LAB</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  openAiTutorWithContext({
+                    module: 'ai_tutor',
+                    subjectId: featuredChapter.subjectId,
+                    chapterTitle: featuredChapter.title,
+                    classLevel: activeClass,
+                    prompt: '',
+                    autoSend: false,
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-500/30 hover:bg-indigo-500/40 border border-indigo-400/40 text-indigo-100 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-indigo-300" />
+                <span>NEXORA AI Tutor</span>
               </button>
 
               <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/10 border border-white/10">
@@ -408,6 +563,325 @@ export const StudentDashboard: React.FC = () => {
                 {quizAttempts.length} quizzes
               </p>
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* SECTION 1.5: NEXORA GEMINI AI SUITE (3 UNIFIED SERVICE CARDS) */}
+      <section aria-label="NEXORA Gemini AI Suite" data-testid="dashboard-gemini-suite" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              <span>NEXORA Gemini AI Suite</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Official Google Gemini API powered Tutor, Image Pro, and Video Studio
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadGeminiStatus()}
+            disabled={geminiStatusLoading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-indigo-400 cursor-pointer disabled:opacity-60"
+          >
+            {geminiStatusLoading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5 text-indigo-500" />
+            )}
+            <span>Refresh Status</span>
+          </button>
+        </div>
+
+        {(geminiStatusError || (geminiStatus && !geminiStatus.keyConfigured)) && (
+          <div
+            data-testid="dashboard-gemini-status-alert"
+            className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-extrabold">
+                {geminiStatusError ? 'AI Status Check Warning' : 'Gemini API Key Not Configured on Server'}
+              </p>
+              <p className="mt-0.5 leading-relaxed">
+                {geminiStatusError ||
+                  'Add GEMINI_API_KEY in server environment secrets to run live cloud Gemini generation. Local Book Intelligence, STEM solvers, Canvas OCR, and saved studios remain ready.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {[
+            {
+              key: 'tutor' as const,
+              title: 'AI Tutor',
+              description:
+                'Step-by-step ICSE, CBSE & JEE problem solving, study notes, revision sheets, Hindi/English & PDF/image Q&A.',
+              icon: Sparkles,
+              accent: 'from-indigo-600 to-cyan-600',
+              onOpen: () =>
+                openAiTutorWithContext({
+                  module: 'ai_tutor',
+                  subjectId: featuredChapter.subjectId,
+                  chapterTitle: featuredChapter.title,
+                  classLevel: activeClass,
+                  prompt: '',
+                  autoSend: false,
+                }),
+            },
+            {
+              key: 'image' as const,
+              title: 'AI Image Pro',
+              description:
+                'Text-to-Image & reference editing in Realistic, Cinematic, 3D, Educational, Artistic & Cartoon styles plus OCR.',
+              icon: ImageIcon,
+              accent: 'from-purple-600 to-pink-600',
+              onOpen: () => setActiveView('imagestudio'),
+            },
+            {
+              key: 'video' as const,
+              title: 'AI Video Studio',
+              description:
+                'Text-to-Video & Image-to-Video generation with 16:9 / 9:16 framing, durations, async queue & downloads.',
+              icon: Video,
+              accent: 'from-blue-600 to-indigo-600',
+              onOpen: () => setActiveView('studio'),
+            },
+          ].map((card) => {
+            const Icon = card.icon;
+            const svc = geminiStatus?.services?.[card.key];
+            const badgeText = svc?.connectionLabel
+              ? svc.connectionLabel
+              : svc?.status === 'ready'
+              ? svc.verified === false
+                ? 'Temporarily unavailable'
+                : 'Connected'
+              : svc?.status === 'disabled'
+              ? 'Paused'
+              : 'Offline';
+            const badgeStyle =
+              badgeText === 'Connected'
+                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                : badgeText === 'Temporarily unavailable'
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
+
+            return (
+              <div
+                key={card.key}
+                data-testid={`dashboard-ai-card-${card.key}`}
+                className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-4 hover:border-indigo-400/70 transition-all"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div
+                      className={`w-11 h-11 rounded-2xl bg-gradient-to-tr ${card.accent} text-white flex items-center justify-center shadow-sm shrink-0`}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold ${badgeStyle}`}>
+                      {badgeText}
+                    </span>
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                      {card.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      {card.description}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span className="text-[11px] font-semibold text-slate-400 truncate">
+                    {svc?.model || 'Google Gemini API'}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`dashboard-open-ai-${card.key}`}
+                    onClick={card.onOpen}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer shrink-0"
+                  >
+                    <span>Open Studio</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* SECTION 1.75: QUICK STUDIO LAUNCHERS & PERSONAL PROGRESS SNAPSHOT */}
+      <section aria-label="Quick Studio Launchers" data-testid="dashboard-quick-launchers" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Studios, Flashcards &amp; Arena
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Jump directly into active-recall flashcards, code IDE, and multiplayer arena games
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="quick-launch-flashcards"
+              onClick={() => {
+                try {
+                  sessionStorage.setItem('nexora_workspace_initial_tool', 'flashcards');
+                } catch {}
+                setActiveView('workspace');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold cursor-pointer transition-colors"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>AI Flashcards</span>
+            </button>
+            <button
+              type="button"
+              data-testid="quick-launch-coding"
+              onClick={() => setActiveView('coding')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer transition-colors"
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>Coding Studio</span>
+            </button>
+            <button
+              type="button"
+              data-testid="quick-launch-gaming"
+              onClick={() => setActiveView('chess')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer transition-colors"
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span>Gaming Zone</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Saved Flashcard Decks */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-3">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-600 dark:text-amber-400">
+                  <Layers className="w-4 h-4" />
+                  <span>Study Flashcards</span>
+                </span>
+                <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                  {flashcardDecks.length} saved
+                </span>
+              </div>
+              {recentFlashcardDecks.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Generate front/back flashcards from any chapter or uploaded notes.
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {recentFlashcardDecks.map((deck) => (
+                    <li
+                      key={deck.id}
+                      className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60"
+                    >
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {deck.title}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-400 shrink-0 tabular-nums">
+                        {deck.cards.length} cards
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveView('library')}
+              className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer w-fit"
+            >
+              <span>Open Study Library</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Recent Coding Projects */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-3">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-indigo-600 dark:text-indigo-400">
+                  <Code2 className="w-4 h-4" />
+                  <span>Coding Projects</span>
+                </span>
+                <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                  {codingProjects.length} projects
+                </span>
+              </div>
+              {recentCodingProjects.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Write, run &amp; debug HTML, CSS, JS, Python, C/C++, Java, or SQL.
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {recentCodingProjects.map((proj) => (
+                    <li
+                      key={proj.id}
+                      className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60"
+                    >
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {proj.title}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400 shrink-0">
+                        {proj.language}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveView('coding')}
+              className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer w-fit"
+            >
+              <span>Launch Coding IDE</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Gaming Arena & Rank */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-3">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+                  <Gamepad2 className="w-4 h-4" />
+                  <span>Gaming Arena &amp; Rank</span>
+                </span>
+                <span className="text-[11px] font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
+                  {userRank ? `Rank #${userRank}` : 'Unranked'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <span className="text-[10px] text-slate-400 font-bold uppercase">Wins</span>
+                  <p className="font-black text-slate-900 dark:text-white">{gamingWins}</p>
+                </div>
+                <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <span className="text-[10px] text-slate-400 font-bold uppercase">Matches</span>
+                  <p className="font-black text-slate-900 dark:text-white">{gamingMatches}</p>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveView('chess')}
+              className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer w-fit"
+            >
+              <span>Enter 10-Game Arena</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       </section>
@@ -616,6 +1090,159 @@ export const StudentDashboard: React.FC = () => {
               {chartTab === 'progress' && (
                 <ChartProgress data={analyticsBundle.progressData} overallPct={overallDashboardMastery} />
               )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* SECTION 2B: ADAPTIVE AI STUDY PLANNER & DAILY GOAL WIDGET */}
+      <section
+        aria-label="Adaptive AI Study Planner"
+        data-testid="dashboard-study-planner-widget"
+        className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <CalendarDays className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span>Adaptive Study Planner &amp; Weak-Topic Focus</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Auto-prioritized from your quiz accuracy across Class {effectiveSchoolClass} ICSE &amp; JEE subjects
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="dashboard-enable-reminder-btn"
+              onClick={handleScheduleStudyReminder}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-bold hover:bg-amber-100 cursor-pointer"
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              <span>Enable Session Alert</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('planner')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+            >
+              <span>Full 7-Day Plan</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Daily Goal Bar */}
+        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between text-xs font-bold">
+            <span className="text-slate-700 dark:text-slate-200">
+              Today&apos;s Study Goal Progress
+            </span>
+            <span className="text-indigo-600 dark:text-indigo-400 tabular-nums">
+              {goalSummary.todayMinutes} / {goalSummary.goalMinutes} mins ({goalSummary.completionPct}%)
+            </span>
+          </div>
+          <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-indigo-500 to-emerald-500 rounded-full transition-all"
+              style={{ width: `${Math.min(100, Math.max(4, goalSummary.completionPct))}%` }}
+            />
+          </div>
+        </div>
+
+        {plannerNotifNote && (
+          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+            {plannerNotifNote}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Today's Recommended Sessions */}
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Today&apos;s Adaptive Sessions
+            </h3>
+            {todaysAdaptiveSessions.map((sess) => (
+              <div
+                key={sess.id}
+                className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-[10px] font-bold">
+                    <span className="text-indigo-600 dark:text-indigo-400 font-mono">
+                      {sess.timeSlot}
+                    </span>
+                    <span className="text-slate-400">•</span>
+                    <span className="text-emerald-600 dark:text-emerald-400">{sess.focusType}</span>
+                    <span className="text-slate-400">• {sess.targetMinutes}m</span>
+                  </div>
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                    {sess.subjectName}: {sess.topicTitle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAiTutorWithContext({
+                      module: sess.track === 'JEE' ? 'jee_tutor' : 'revision_assistant',
+                      subjectId: sess.subjectId,
+                      chapterTitle: sess.topicTitle,
+                      classLevel: activeClass,
+                      prompt: `Start today's study session on ${sess.topicTitle} (${sess.subjectName}). Give key concepts and 2 targeted questions.`,
+                      autoSend: true,
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold hover:bg-indigo-100 shrink-0 cursor-pointer"
+                >
+                  Start
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {/* Detected Weak Topics */}
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Priority Weak Topics
+            </h3>
+            <div className="space-y-2">
+              {dashboardWeakTopics.slice(0, 2).map((wt) => (
+                <div
+                  key={wt.id}
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase">
+                      <AlertTriangle
+                        className={`w-3 h-3 ${
+                          wt.severity === 'critical'
+                            ? 'text-rose-500'
+                            : wt.severity === 'moderate'
+                            ? 'text-amber-500'
+                            : 'text-indigo-500'
+                        }`}
+                      />
+                      <span className="text-slate-500">
+                        {wt.track} ·{' '}
+                        {wt.accuracyPct !== null ? `${wt.accuracyPct}% Quiz Avg` : 'High-Yield Chapter'}
+                      </span>
+                    </div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                      {wt.subjectName}: {wt.topicTitle}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSubjectId(wt.subjectId);
+                      setActiveView('quiz');
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 shrink-0 cursor-pointer"
+                  >
+                    Quiz Drill
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         </div>

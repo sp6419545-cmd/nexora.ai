@@ -39,6 +39,26 @@ export const DEFAULT_THEME_STUDIO: ThemeStudioConfig = {
 
 export const THEME_COLLECTIONS: ThemeCollectionDefinition[] = [
   {
+    id: 'midnight_aurora',
+    name: 'Midnight Aurora',
+    tagline: 'Deep navy cosmos with luminous purple & cyan glass panels',
+    badge: 'Signature',
+    previewSwatches: ['#04091b', '#7c3aed', '#06b6d4'],
+    config: {
+      presetId: 'midnight_aurora',
+      contrastMode: 'dark',
+      backgroundStyle: 'aurora_mesh',
+      iconPack: 'duotone_glow',
+      iconShape: 'squircle',
+      accentColor: 'purple',
+      navStyle: 'glass',
+      sidebarStyle: 'elevated_glass',
+      buttonStyle: 'rounded_gradient',
+      cardStyle: 'glass',
+      typography: 'plus_jakarta',
+    },
+  },
+  {
     id: 'cyber_neon',
     name: 'Cyber Neon',
     tagline: 'Electric cyan glow on deep midnight grid',
@@ -80,13 +100,13 @@ export const THEME_COLLECTIONS: ThemeCollectionDefinition[] = [
   },
   {
     id: 'ocean_blue',
-    name: 'Ocean Blue',
-    tagline: 'Crisp marine azure gradients & clean readability',
+    name: 'Ocean Theme',
+    tagline: 'Deep marine azure & glowing cyan-teal surfaces with crisp readability',
     badge: 'Focus',
-    previewSwatches: ['#f0f9ff', '#0284c7', '#06b6d4'],
+    previewSwatches: ['#041e3a', '#0ea5e9', '#14b8a6'],
     config: {
       presetId: 'ocean_blue',
-      contrastMode: 'light',
+      contrastMode: 'dark',
       backgroundStyle: 'gradient',
       iconPack: 'lucide_crisp',
       iconShape: 'rounded',
@@ -94,7 +114,7 @@ export const THEME_COLLECTIONS: ThemeCollectionDefinition[] = [
       navStyle: 'glass',
       sidebarStyle: 'tinted',
       buttonStyle: 'rounded_gradient',
-      cardStyle: 'elevated',
+      cardStyle: 'glass',
       typography: 'manrope',
     },
   },
@@ -298,6 +318,7 @@ export const FONT_FAMILY_TOKENS: Record<
 
 const VALID_PRESETS = new Set<ThemePresetId>([
   'default',
+  'midnight_aurora',
   'cyber_neon',
   'midnight_galaxy',
   'ocean_blue',
@@ -428,10 +449,13 @@ export function sanitizeThemeStudioConfig(
 }
 
 export function deriveThemeStudioFromPreference(
-  pref: 'light' | 'dark' | 'aurora' | undefined
+  pref: 'light' | 'dark' | 'midnight_aurora' | 'ocean' | 'aurora' | string | undefined
 ): ThemeStudioConfig {
-  if (pref === 'aurora') {
-    return buildPresetThemeStudio('midnight_galaxy');
+  if (pref === 'ocean') {
+    return buildPresetThemeStudio('ocean_blue');
+  }
+  if (pref === 'midnight_aurora' || pref === 'aurora') {
+    return buildPresetThemeStudio('midnight_aurora');
   }
   if (pref === 'dark') {
     return {
@@ -445,10 +469,15 @@ export function deriveThemeStudioFromPreference(
 
 export function deriveThemePreferenceFromStudio(
   config: ThemeStudioConfig
-): 'light' | 'dark' | 'aurora' {
+): 'light' | 'dark' | 'midnight_aurora' | 'ocean' | 'aurora' {
+  if (config.presetId === 'ocean_blue') return 'ocean';
   if (config.contrastMode === 'light') return 'light';
-  if (config.backgroundStyle === 'aurora_mesh' || config.presetId === 'midnight_galaxy') {
-    return 'aurora';
+  if (
+    config.presetId === 'midnight_aurora' ||
+    config.backgroundStyle === 'aurora_mesh' ||
+    config.presetId === 'midnight_galaxy'
+  ) {
+    return 'midnight_aurora';
   }
   return 'dark';
 }
@@ -490,18 +519,25 @@ export function applyThemeStudioToDocument(config: ThemeStudioConfig): void {
   const accent = ACCENT_COLOR_TOKENS[safe.accentColor] || ACCENT_COLOR_TOKENS.indigo;
   const font = FONT_FAMILY_TOKENS[safe.typography] || FONT_FAMILY_TOKENS.plus_jakarta;
 
-  // Sync Tailwind dark/aurora/amoled root classes
-  root.classList.remove('dark', 'aurora', 'amoled');
+  // Sync Tailwind dark/aurora/midnight-aurora/ocean/amoled root classes
+  root.classList.remove('dark', 'aurora', 'midnight-aurora', 'ocean', 'amoled', 'academic');
   if (safe.contrastMode === 'amoled') {
     root.classList.add('dark', 'amoled');
   } else if (safe.contrastMode === 'dark') {
     root.classList.add('dark');
-    if (safe.backgroundStyle === 'aurora_mesh' || safe.presetId === 'midnight_galaxy') {
-      root.classList.add('aurora');
+    if (safe.presetId === 'ocean_blue') {
+      root.classList.add('ocean');
+    } else if (
+      safe.presetId === 'midnight_aurora' ||
+      safe.backgroundStyle === 'aurora_mesh' ||
+      safe.presetId === 'midnight_galaxy'
+    ) {
+      root.classList.add('aurora', 'midnight-aurora');
     }
   }
 
   // Apply granular Theme Studio attributes for pure CSS theming without touching canvas frames
+  root.setAttribute('data-nx-theme', deriveThemePreferenceFromStudio(safe));
   root.setAttribute('data-nx-preset', safe.presetId);
   root.setAttribute('data-nx-contrast', safe.contrastMode);
   root.setAttribute('data-nx-bg', safe.backgroundStyle);

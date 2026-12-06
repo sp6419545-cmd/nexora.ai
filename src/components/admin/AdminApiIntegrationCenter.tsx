@@ -5,26 +5,35 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  Image as ImageIcon,
   Lock,
   RefreshCw,
   Server,
   ShieldCheck,
+  Sparkles,
+  Trash2,
+  Video,
   Zap,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { resolvedFirebaseConfig } from '../../firebase';
 import {
-  OPENAI_SERVICES_CATALOG,
+  clearAdminGeminiDiagnostics,
+  runAdminGeminiConnectivityTest,
+  saveAdminGeminiAiConfig,
+} from '../../services/geminiAiService';
+import {
+  GOOGLE_SERVICES_CATALOG,
   type AdminOpenAiStatusPayload,
   type GlobalIntegrationSetting,
   type GoogleServiceId,
-  type MultiAiProviderTestEntry,
   fetchAdminOpenAiStatus,
-  runAdminOpenAiLiveTest,
   saveGlobalIntegrationSetting,
   subscribeGlobalIntegrationSettings,
 } from '../../services/googleIntegrationService';
-
+import type { GeminiServiceKey } from '../../types';
+import { IMAGE_MODELS, TUTOR_MODELS } from '../../utils/geminiAiHelpers';
+import { formatCostStatusLabel } from '../../utils/aiCostMonitor';
 import { formatAdminAuthError } from '../../utils/systemStatusUtils';
 
 interface AdminApiIntegrationCenterProps {
@@ -39,17 +48,20 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
   const { user, setActiveView } = useApp();
   const adminUid = user.uid || user.id || 'admin';
 
-  const [openAiStatus, setOpenAiStatus] = useState<AdminOpenAiStatusPayload | null>(null);
+  const [statusPayload, setStatusPayload] = useState<AdminOpenAiStatusPayload | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
-  const [testingLive, setTestingLive] = useState(false);
-  const [liveTestResult, setLiveTestResult] = useState<{
+  const [testingService, setTestingService] = useState<GeminiServiceKey | 'all' | null>(null);
+  const [testResults, setTestResults] = useState<Array<{
     ok: boolean;
-    setupPending?: boolean;
+    service: string;
+    model: string;
+    latencyMs: number;
     message: string;
-    latencyMs?: number;
-    providers?: MultiAiProviderTestEntry[];
-  } | null>(null);
+    errorCode?: string;
+    billingRequired?: boolean;
+  }> | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
 
   const [globalSettings, setGlobalSettings] = useState<
     Partial<Record<GoogleServiceId, GlobalIntegrationSetting>>
@@ -61,7 +73,7 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
     setStatusError(null);
     try {
       const snap = await fetchAdminOpenAiStatus();
-      setOpenAiStatus(snap);
+      setStatusPayload(snap);
     } catch (err: any) {
       setStatusError(formatAdminAuthError(err?.message));
     } finally {
@@ -78,35 +90,41 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
     return () => unsub();
   }, []);
 
-  const handleRunLiveTest = async () => {
-    setTestingLive(true);
-    setLiveTestResult(null);
+  const handleRunConnectivityTest = async (service: GeminiServiceKey | 'all') => {
+    setTestingService(service);
+    setTestResults(null);
     setStatusError(null);
     try {
-      const res = await runAdminOpenAiLiveTest();
-      if (res.statusSnapshot) {
-        setOpenAiStatus(res.statusSnapshot);
-      }
-      const isMissingKey = res.diagnostic?.code === 'MISSING_API_KEY';
-      setLiveTestResult({
-        ok: res.ok,
-        setupPending: isMissingKey,
-        latencyMs: res.latencyMs,
-        providers: res.providers,
-        message: res.ok
-          ? `Live Multi-AI reply received via ${res.providerUsed?.toUpperCase() || 'AI'} (${res.model}) in ${res.latencyMs}ms: "${res.replyPreview || 'NEXORA_OK'}"`
-          : isMissingKey
-          ? 'Setup Pending: Add free GEMINI_API_KEY or HF_TOKEN (or optional OPENAI_API_KEY) in AI Studio Secrets.'
-          : `${res.diagnostic?.code || 'ERROR'}: ${res.diagnostic?.message || 'Multi-AI live connection test failed.'}`,
-      });
+      const res = await runAdminGeminiConnectivityTest(service);
+      setTestResults(res.results);
+      await refreshStatus();
       onStatusUpdated?.();
     } catch (err: any) {
-      setLiveTestResult({
-        ok: false,
-        message: formatAdminAuthError(err?.message),
-      });
+      setStatusError(formatAdminAuthError(err?.message));
     } finally {
-      setTestingLive(false);
+      setTestingService(null);
+    }
+  };
+
+  const handleUpdateConfig = async (
+    patch: Partial<{
+      aiTutorEnabled: boolean;
+      imageProEnabled: boolean;
+      videoStudioEnabled: boolean;
+      tutorModel: string;
+      imageModel: string;
+    }>
+  ) => {
+    setSavingConfig(true);
+    setStatusError(null);
+    try {
+      await saveAdminGeminiAiConfig(patch);
+      await refreshStatus();
+      onStatusUpdated?.();
+    } catch (err: any) {
+      setStatusError(formatAdminAuthError(err?.message));
+    } finally {
+      setSavingConfig(false);
     }
   };
 
@@ -115,6 +133,14 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
     setStatusError(null);
     try {
       await saveGlobalIntegrationSetting(serviceId, !currentEnabled, adminUid);
+      if (serviceId === 'gemini_tutor') {
+        await saveAdminGeminiAiConfig({ aiTutorEnabled: !currentEnabled });
+      } else if (serviceId === 'gemini_image') {
+        await saveAdminGeminiAiConfig({ imageProEnabled: !currentEnabled });
+      } else if (serviceId === 'gemini_video') {
+        await saveAdminGeminiAiConfig({ videoStudioEnabled: !currentEnabled });
+      }
+      await refreshStatus();
     } catch (err: any) {
       setStatusError(formatAdminAuthError(err?.message));
     } finally {
@@ -122,41 +148,33 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
     }
   };
 
-  const connectionStatusLabel =
-    loadingStatus && !openAiStatus
-      ? 'Checking...'
-      : !openAiStatus
-      ? 'Unavailable'
-      : openAiStatus.status === 'connected'
-      ? 'Connected'
-      : openAiStatus.status === 'not_configured'
-      ? 'Setup Pending'
-      : 'Error';
+  const handleClearDiagnostics = async () => {
+    try {
+      await clearAdminGeminiDiagnostics();
+      await refreshStatus();
+    } catch (err: any) {
+      setStatusError(formatAdminAuthError(err?.message));
+    }
+  };
 
-  const connectionStatusColor =
-    openAiStatus?.status === 'connected'
-      ? 'text-emerald-600 dark:text-emerald-400'
-      : openAiStatus?.status === 'not_configured'
-      ? 'text-amber-600 dark:text-amber-400'
-      : openAiStatus?.status === 'error' || statusError
-      ? 'text-rose-600 dark:text-rose-400'
-      : 'text-slate-900 dark:text-white';
+  const gemini = statusPayload?.gemini;
+  const keyConfigured = Boolean(gemini?.keyConfigured ?? statusPayload?.geminiConfigured);
 
   return (
     <div data-testid="admin-api-integration-center" className="space-y-6">
-      {/* Multi-AI Connection Center */}
+      {/* Google Gemini API Control & Telemetry Center */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Cpu className="w-5 h-5 text-indigo-600" />
-              <span>Multi-AI API Connection Center</span>
+              <span>Google Gemini API Integration &amp; Admin Control Center</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Server-side secret verification across free-tier Gemini 4 Hydrogen (GEMINI_API_KEY), Hugging Face Inference (HF_TOKEN), and optional OpenAI fallback. Keys never leave the backend.
+              Monitor server-side <code>GEMINI_API_KEY</code> health, test AI Tutor / Image Pro / Video Studio connectivity, configure models, and inspect quota or error logs.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void refreshStatus()}
@@ -169,12 +187,12 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
             <button
               type="button"
               data-testid="admin-test-openai-btn"
-              onClick={() => void handleRunLiveTest()}
-              disabled={testingLive}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm disabled:opacity-50 cursor-pointer"
+              onClick={() => void handleRunConnectivityTest('all')}
+              disabled={testingService !== null}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
             >
               <Zap className="w-3.5 h-3.5" />
-              <span>{testingLive ? 'Testing Multi-AI...' : 'Test Multi-AI Connection'}</span>
+              <span>{testingService === 'all' ? 'Testing All...' : 'Test All Gemini Services'}</span>
             </button>
           </div>
         </div>
@@ -189,43 +207,31 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
           </div>
         )}
 
-        {liveTestResult && (
-          <div
-            data-testid="admin-openai-test-result"
-            className={`p-3.5 rounded-xl border text-xs space-y-2 ${
-              liveTestResult.ok
-                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-                : liveTestResult.setupPending
-                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
-                : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-            }`}
-          >
-            <div className="font-semibold flex items-center gap-2.5">
-              {liveTestResult.ok ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertCircle className="w-4 h-4 shrink-0" />
-              )}
-              <span>{liveTestResult.message}</span>
-            </div>
-            {liveTestResult.providers && liveTestResult.providers.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
-                {liveTestResult.providers.map((p) => (
-                  <div
-                    key={p.providerId}
-                    className="p-2.5 rounded-lg bg-white/75 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700 text-[11px] space-y-0.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 font-extrabold">
-                      <span>{p.label}</span>
-                      <span>{p.ok ? `OK (${p.latencyMs}ms)` : p.configured ? 'Error' : 'Missing Key'}</span>
-                    </div>
-                    <p className="text-[10px] opacity-80 truncate">
-                      {p.diagnostic?.message || `${p.model} (${p.tier} tier)`}
-                    </p>
-                  </div>
-                ))}
+        {testResults && (
+          <div data-testid="admin-openai-test-result" className="space-y-2">
+            {testResults.map((res) => (
+              <div
+                key={res.service}
+                className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  res.ok
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                    : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-semibold">
+                  {res.ok ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  )}
+                  <span className="uppercase font-extrabold">[{res.service}]</span>
+                  <span>{res.message}</span>
+                </div>
+                <span className="text-[11px] font-mono opacity-80">
+                  {res.model} • {res.latencyMs}ms
+                </span>
               </div>
-            )}
+            ))}
           </div>
         )}
 
@@ -233,144 +239,165 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
               <Lock className="w-3 h-3" />
-              AI Engine Status
+              Server GEMINI_API_KEY
             </p>
-            <p className={`text-sm font-black mt-1 ${connectionStatusColor}`}>
-              {connectionStatusLabel}
+            <p
+              className={`text-sm font-black mt-1 ${
+                keyConfigured
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {loadingStatus && !statusPayload
+                ? 'Checking...'
+                : keyConfigured
+                ? 'Configured (Server Env)'
+                : 'Not Configured'}
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-              {openAiStatus?.activeProviderLabel || openAiStatus?.provider || 'Multi-AI Engine'}
+              Never exposed to client bundle
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
               <Activity className="w-3 h-3" />
-              Active Free Model
+              API Usage, Tokens &amp; Cost
             </p>
-            <p className="text-sm font-black mt-1 text-indigo-600 dark:text-indigo-400 truncate">
-              {openAiStatus?.activeModel || 'gemini-4-hydrogen'}
+            <p className="text-sm font-black mt-1 text-indigo-600 dark:text-indigo-400 tabular-nums">
+              {gemini?.usage?.totalRequests ?? 0} Calls • {(gemini?.usage?.totalTokens ?? 0).toLocaleString()} tok
             </p>
-            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-              Fast: {openAiStatus?.fastModel || 'gemini-3.1-flash-lite'}
+            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums truncate">
+              {gemini?.usage?.successCount ?? 0} ok · {gemini?.usage?.errorCount ?? 0} err ·{' '}
+              {formatCostStatusLabel(
+                gemini?.usage?.estimatedCostUsd ?? 0,
+                gemini?.usage?.paidTierRequests ?? 0,
+                gemini?.usage?.freeTierRequests ?? 0
+              )}
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
-              <Server className="w-3 h-3" />
-              Response Latency &amp; Cache
+              <Video className="w-3 h-3" />
+              Video Job Queue
             </p>
-            <p className="text-sm font-black mt-1 text-emerald-600 dark:text-emerald-400 tabular-nums">
-              {openAiStatus?.lastLatencyMs ? `${openAiStatus.lastLatencyMs}ms last test` : openAiStatus?.usage?.avgLatencyMs ? `${openAiStatus.usage.avgLatencyMs}ms avg` : 'Run test to measure'}
+            <p className="text-sm font-black mt-1 text-slate-900 dark:text-white tabular-nums">
+              {gemini?.videoQueue?.activeCount ?? 0} Active
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-              Requests: {openAiStatus?.usage?.totalRequests ?? 0} • Cache Hits: {openAiStatus?.usage?.cacheHits ?? 0}
+              Max {gemini?.videoQueue?.maxConcurrentPerUser ?? 2} concurrent / user
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
               <Database className="w-3 h-3" />
-              Firebase &amp; Token Usage
+              Firebase Project
             </p>
             <p className="text-sm font-black mt-1 text-slate-900 dark:text-white truncate">
-              {openAiStatus?.firebaseProjectId || resolvedFirebaseConfig.projectId}
+              {statusPayload?.firebaseProjectId || resolvedFirebaseConfig.projectId}
             </p>
-            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-              Tokens: {(openAiStatus?.usage?.totalTokens ?? 0).toLocaleString()}
-              {openAiStatus?.lastSuccessAt
-                ? ` • OK ${new Date(openAiStatus.lastSuccessAt).toLocaleTimeString()}`
-                : ''}
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {statusPayload?.firebaseConfigured ? 'Auth & Firestore Ready' : 'Config Missing'}
             </p>
           </div>
         </div>
 
-        {/* Provider Secret Readiness Matrix */}
-        {openAiStatus?.providers && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-slate-900 dark:text-white">Google Gemini (Primary)</span>
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${openAiStatus.geminiConfigured ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'}`}>
-                  {openAiStatus.geminiConfigured ? 'Free Connected' : 'Free • Add Key'}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                GEMINI_API_KEY ({openAiStatus.providers.gemini?.primaryModel || 'gemini-4-hydrogen'})
-              </p>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-slate-900 dark:text-white">Hugging Face (Fallback)</span>
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${openAiStatus.huggingFaceConfigured ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'}`}>
-                  {openAiStatus.huggingFaceConfigured ? 'Free Connected' : 'Free • Add Token'}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                HF_TOKEN ({openAiStatus.providers.huggingface?.primaryModel || 'Qwen2.5-72B'})
-              </p>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-slate-900 dark:text-white">OpenAI (Optional)</span>
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${openAiStatus.openaiConfigured ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'}`}>
-                  {openAiStatus.openaiConfigured ? 'Connected' : 'Optional Paid'}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                OPENAI_API_KEY ({openAiStatus.providers.openai?.primaryModel || 'gpt-4.1-mini'})
-              </p>
-            </div>
-          </div>
-        )}
-
-        {openAiStatus?.status === 'not_configured' && (
-          <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs space-y-1">
-            <p className="font-extrabold text-amber-800 dark:text-amber-200">
-              Setup Pending: Add Free-Tier Server Secrets (No Billing Required)
-            </p>
-            <p className="text-amber-700 dark:text-amber-300">
-              Add free <code className="px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 font-mono">GEMINI_API_KEY</code> (Google AI Studio) and/or <code className="px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 font-mono">HF_TOKEN</code> (Hugging Face) in AI Studio server environment Secrets to enable cloud chat, TTS WAV audio, and Image Studio. Built-in deterministic Math &amp; Chemistry solvers are already active.
-            </p>
-          </div>
-        )}
-
-        {openAiStatus?.errorsByCategory && Object.keys(openAiStatus.errorsByCategory).length > 0 && (
-          <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
-            {Object.entries(openAiStatus.errorsByCategory).map(([cat, count]) => (
-              <span
-                key={cat}
-                className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 tabular-nums"
-              >
-                {cat}: {count}
+        {/* Model Configuration + Individual Service Tests */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-indigo-500" />
+                AI Tutor Model
               </span>
-            ))}
+              <button
+                type="button"
+                onClick={() => void handleRunConnectivityTest('tutor')}
+                disabled={testingService !== null}
+                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                {testingService === 'tutor' ? 'Testing...' : 'Test'}
+              </button>
+            </div>
+            <select
+              aria-label="Tutor Gemini model"
+              disabled={savingConfig}
+              value={gemini?.config?.tutorModel || 'gemini-4-hydrogen'}
+              onChange={(e) => void handleUpdateConfig({ tutorModel: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
+            >
+              {TUTOR_MODELS.map((m) => (
+                <option key={m} value={m}>
+                  {m} {m === 'gemini-4-hydrogen' ? '(Free-Tier Default)' : ''}
+                </option>
+              ))}
+            </select>
           </div>
-        )}
 
-        {openAiStatus?.lastError && openAiStatus?.status === 'error' && (
-          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs space-y-1">
-            <p className="font-extrabold text-rose-800 dark:text-rose-200">
-              Latest Diagnostic Notice: {openAiStatus.lastError.code}
-            </p>
-            <p className="text-rose-700 dark:text-rose-300">{openAiStatus.lastError.message}</p>
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ImageIcon className="w-4 h-4 text-purple-500" />
+                AI Image Pro Model
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleRunConnectivityTest('image')}
+                disabled={testingService !== null}
+                className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                {testingService === 'image' ? 'Testing...' : 'Test'}
+              </button>
+            </div>
+            <select
+              aria-label="Image Gemini model"
+              disabled={savingConfig}
+              value={gemini?.config?.imageModel || 'gemini-3.1-flash-lite-image'}
+              onChange={(e) => void handleUpdateConfig({ imageModel: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
+            >
+              {IMAGE_MODELS.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
           </div>
-        )}
+
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Video className="w-4 h-4 text-blue-500" />
+                AI Video Studio Model
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleRunConnectivityTest('video')}
+                disabled={testingService !== null}
+                className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                {testingService === 'video' ? 'Testing...' : 'Test'}
+              </button>
+            </div>
+            <div className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-700 dark:text-slate-200">
+              {gemini?.config?.videoModel || 'gemini-omni-1.2-flash'}
+            </div>
+          </div>
+        </div>
       </section>
 
-      {/* Platform Multi-AI Availability Control */}
+      {/* Platform Gemini Service Availability Toggles */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-emerald-600" />
-              <span>Platform Multi-AI Availability Control</span>
+              <span>AI Feature Availability Toggles</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Enable or disable cloud Multi-AI features across NEXORA (AI Tutor, Study Workspace, Bio Lab, Visual Diagrams, and Studio).
+              Enable or pause individual Google Gemini AI services platform-wide.
             </p>
           </div>
           <button
@@ -378,14 +405,20 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
             onClick={() => setActiveView('settings')}
             className="px-3.5 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold hover:bg-indigo-100 cursor-pointer"
           >
-            Open AI Engine Hub in Settings →
+            Open AI Hub in Settings →
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {OPENAI_SERVICES_CATALOG.map((svc) => {
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {GOOGLE_SERVICES_CATALOG.map((svc) => {
             const setting = globalSettings[svc.id];
-            const isEnabled = setting ? setting.enabled : true;
+            const runtimeEnabled =
+              svc.id === 'gemini_tutor'
+                ? gemini?.config?.aiTutorEnabled ?? true
+                : svc.id === 'gemini_image'
+                ? gemini?.config?.imageProEnabled ?? true
+                : gemini?.config?.videoStudioEnabled ?? true;
+            const isEnabled = setting ? setting.enabled && runtimeEnabled : runtimeEnabled;
             const isSaving = savingServiceId === svc.id;
             return (
               <div
@@ -394,10 +427,10 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
               >
                 <div className="min-w-0">
                   <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                    {svc.name}
+                    {svc.shortName}
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {svc.category}
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                    {svc.badgeText}
                   </p>
                 </div>
                 <button
@@ -416,6 +449,56 @@ export const AdminApiIntegrationCenter: React.FC<AdminApiIntegrationCenterProps>
             );
           })}
         </div>
+      </section>
+
+      {/* Error & Quota Diagnostics Log */}
+      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Server className="w-5 h-5 text-amber-600" />
+              <span>API Diagnostics &amp; Quota Error Log ({gemini?.diagnostics?.length ?? 0})</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Recent Gemini API errors, missing key notices, quota limits, and connectivity logs.
+            </p>
+          </div>
+          {(gemini?.diagnostics?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleClearDiagnostics()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-bold cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear Logs</span>
+            </button>
+          )}
+        </div>
+
+        {!gemini?.diagnostics?.length ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400 py-3">
+            No API errors logged in this server session.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+            {gemini.diagnostics.map((d) => (
+              <div
+                key={d.id}
+                className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-rose-600 dark:text-rose-400">
+                    [{d.service.toUpperCase()}] {d.errorCode} (HTTP {d.httpStatus})
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono">
+                    {d.model} • {new Date(d.timestamp).toLocaleTimeString()}
+                  </span>
+                </div>
+                <p className="text-slate-700 dark:text-slate-300">{d.message}</p>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

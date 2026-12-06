@@ -18,7 +18,9 @@ import {
   ArrowLeftRight,
   BookOpen,
   Search,
+  Sparkles,
 } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
 import {
   solveQuadratic,
   solveLinearEquation,
@@ -68,6 +70,7 @@ const GEOMETRY_SHAPES: Array<{ id: GeometryShape; label: string; kind: '2D' | '3
 ];
 
 export const MathLabView: React.FC = () => {
+  const { openAiTutorWithContext, activeClass } = useApp();
   const [activeTab, setActiveTab] = useState<MathLabTab>('grapher');
 
   // Grapher State
@@ -533,17 +536,40 @@ export const MathLabView: React.FC = () => {
     <div className="space-y-6 pb-12">
       {/* 1. Header */}
       <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-900 text-white shadow-xl relative overflow-hidden">
-        <div className="relative z-10 max-w-3xl space-y-2">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/20 border border-purple-400/30 text-purple-300 text-xs font-semibold backdrop-blur-md">
-            <Binary className="w-3.5 h-3.5" />
-            <span>Interactive Mathematics Workbench</span>
+        <div className="relative z-10 flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="max-w-3xl space-y-2">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/20 border border-purple-400/30 text-purple-300 text-xs font-semibold backdrop-blur-md">
+              <Binary className="w-3.5 h-3.5" />
+              <span>Interactive Mathematics Workbench</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+              Mathematics Lab
+            </h1>
+            <p className="text-slate-300 text-xs sm:text-sm leading-relaxed">
+              Safe 2D function grapher, memory-enabled scientific calculator, linear & quadratic solvers, geometry mensuration, percentage math, unit converter, and ICSE formula reference.
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-            Mathematics Lab
-          </h1>
-          <p className="text-slate-300 text-xs sm:text-sm leading-relaxed">
-            Safe 2D function grapher, memory-enabled scientific calculator, linear & quadratic solvers, geometry mensuration, percentage math, unit converter, and ICSE formula reference.
-          </p>
+          <button
+            type="button"
+            onClick={() =>
+              openAiTutorWithContext({
+                module: 'question_solver',
+                subjectId: 'mathematics',
+                classLevel: activeClass,
+                prompt:
+                  eqMode === 'quadratic'
+                    ? `Solve ${coeffA}x^2 + ${coeffB}x + ${coeffC} = 0`
+                    : eqMode === 'linear'
+                    ? `Solve ${linA}x + ${linB} = ${linC}`
+                    : `Explain key ICSE/JEE Mathematics problem-solving formulas and steps.`,
+                autoSend: true,
+              })
+            }
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-md transition-colors shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Ask AI Question Solver</span>
+          </button>
         </div>
       </div>
 
@@ -1271,6 +1297,24 @@ export const MathLabView: React.FC = () => {
                     {st}
                   </p>
                 ))}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAiTutorWithContext({
+                      module: 'question_solver',
+                      subjectId: 'mathematics',
+                      classLevel: activeClass,
+                      prompt: `Solve ${coeffA}x^2 + ${coeffB}x + ${coeffC} = 0`,
+                      autoSend: true,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Explain Full 6-Step Proof in AI Tutor</span>
+                </button>
               </div>
             </div>
           )}

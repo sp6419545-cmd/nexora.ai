@@ -179,7 +179,9 @@ export const ThemeStudioPanel: React.FC = () => {
       [key]: value,
       ...(key === 'contrastMode' && value === 'amoled'
         ? { backgroundStyle: 'amoled_pure' }
-        : key === 'contrastMode' && value === 'light' && prev.backgroundStyle === 'amoled_pure'
+        : key === 'contrastMode' &&
+          value === 'light' &&
+          prev.backgroundStyle === 'amoled_pure'
         ? { backgroundStyle: 'solid' }
         : {}),
       updatedAtMs: Date.now(),
@@ -671,7 +673,7 @@ export const ThemeStudioPanel: React.FC = () => {
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>Collections (8)</span>
+              <span>Collections ({THEME_COLLECTIONS.length})</span>
             </button>
 
             <button
@@ -750,7 +752,7 @@ export const ThemeStudioPanel: React.FC = () => {
                   <Contrast className="w-3.5 h-3.5 text-indigo-500" />
                   <span>Contrast Mode</span>
                 </p>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {CONTRAST_OPTIONS.map(({ id, label, desc, icon: Icon }) => {
                     const selected = draft.contrastMode === id;
                     return (

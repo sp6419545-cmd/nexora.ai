@@ -953,8 +953,11 @@ export const QuizLab: React.FC = () => {
                       type="button"
                       onClick={() =>
                         openAiTutorWithContext({
-                          prompt: `I just finished "${activeQuiz.title}" scoring ${scoreResult.score}/${scoreResult.maxScore} (${scoreResult.percentage}%). Help me review my weak concepts.`,
+                          module: 'doubt_solver',
+                          subjectId: activeQuiz.questions[0]?.subjectId,
                           chapterTitle: activeQuiz.title,
+                          prompt: `I just finished "${activeQuiz.title}" scoring ${scoreResult.score}/${scoreResult.maxScore} (${scoreResult.percentage}%). Help me review my weak concepts.`,
+                          autoSend: true,
                         })
                       }
                       className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-all cursor-pointer"
@@ -1151,9 +1154,15 @@ export const QuizLab: React.FC = () => {
                                   ? `\nOptions:\n${item.options.map((o, i) => `${String.fromCharCode(65 + i)}) ${o}`).join('\n')}`
                                   : '';
                                 openAiTutorWithContext({
+                                  module: 'doubt_solver',
                                   subjectId: item.subjectId,
                                   chapterTitle: item.chapterTitle,
+                                  questionText: item.question,
+                                  options: item.options,
+                                  selectedAnswer: item.userAnswerDisplay,
+                                  correctAnswer: item.correctAnswerDisplay,
                                   prompt: `Please explain this quiz question step-by-step and tell me why my answer was ${item.status}:\n\nQuestion: ${item.question}${optsText}\nMy Answer: ${item.userAnswerDisplay}\nCorrect Answer: ${item.correctAnswerDisplay}\nReference Explanation: ${item.explanation}`,
+                                  autoSend: true,
                                 });
                               }}
                               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"

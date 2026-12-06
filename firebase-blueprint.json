@@ -35,7 +35,7 @@
         "xpAchievedAtMs": { "type": "number" },
         "accuracy": { "type": "number" },
         "dailyStudyGoalMinutes": { "type": "number" },
-        "themePreference": { "type": "string", "enum": ["light", "dark", "aurora"] },
+        "themePreference": { "type": "string", "enum": ["light", "dark", "midnight_aurora", "ocean", "academic", "aurora"] },
         "themeStudio": { "type": "object" },
         "coins": { "type": "number" },
         "gamingStats": { "type": "object" },
@@ -832,7 +832,7 @@
         "userId": { "type": "string", "maxLength": 128 },
         "prompt": { "type": "string", "minLength": 1, "maxLength": 1200 },
         "enhancedPrompt": { "type": "string", "maxLength": 2400 },
-        "style": { "type": "string", "enum": ["realistic", "cinematic", "3d_render", "anime", "digital_art", "watercolor", "minimalist", "fantasy", "cyberpunk", "professional_photo", "illustration", "custom"] },
+        "style": { "type": "string", "enum": ["realistic", "cinematic", "3d_render", "3d", "educational", "artistic", "cartoon", "anime", "digital_art", "watercolor", "minimalist", "fantasy", "cyberpunk", "professional_photo", "illustration", "custom"] },
         "aspectRatio": { "type": "string", "enum": ["1:1", "16:9", "9:16", "4:3", "3:2", "custom"] },
         "quality": { "type": "string", "maxLength": 40 },
         "mode": { "type": "string", "enum": ["generate", "edit"] },
@@ -844,6 +844,36 @@
         "createdAtMs": { "type": "number" }
       },
       "required": ["id", "userId", "prompt", "enhancedPrompt", "style", "aspectRatio", "mode", "providerId", "model", "imageUrl", "createdAt", "createdAtMs"]
+    },
+    "AiVideoJob": {
+      "title": "AiVideoJob",
+      "description": "Per-user Gemini AI Video Studio generation job history and status record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 1600 },
+        "aspectRatio": { "type": "string", "enum": ["16:9", "9:16"] },
+        "duration": { "type": "string", "enum": ["5s", "8s", "10s", "15s"] },
+        "style": { "type": "string", "maxLength": 64 },
+        "mode": { "type": "string", "enum": ["text_to_video", "image_to_video"] },
+        "model": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["queued", "processing", "completed", "failed", "cancelled"] },
+        "progress": { "type": "number" },
+        "statusMessage": { "type": "string", "maxLength": 300 },
+        "videoUrl": { "type": "string", "maxLength": 900000 },
+        "downloadUrl": { "type": "string", "maxLength": 900000 },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "errorCode": { "type": "string", "maxLength": 80 },
+        "errorMessage": { "type": "string", "maxLength": 600 },
+        "billingRequired": { "type": "boolean" },
+        "quotaExceeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "prompt", "aspectRatio", "duration", "style", "mode", "model", "status", "progress", "createdAt", "createdAtMs", "updatedAt", "updatedAtMs"]
     },
     "XpStoreItem": {
       "title": "XpStoreItem",
@@ -1061,7 +1091,7 @@
       "properties": {
         "serviceId": {
           "type": "string",
-          "enum": ["gemini"]
+          "enum": ["gemini", "gemini_tutor", "gemini_image", "gemini_video", "openai"]
         },
         "status": {
           "type": "string",
@@ -1086,13 +1116,266 @@
       "properties": {
         "serviceId": {
           "type": "string",
-          "enum": ["gemini"]
+          "enum": ["gemini", "gemini_tutor", "gemini_image", "gemini_video", "openai"]
         },
         "enabled": { "type": "boolean" },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["serviceId", "enabled", "updatedAt"]
+    },
+    "LearningMemorySnapshot": {
+      "title": "LearningMemorySnapshot",
+      "description": "Per-user isolated AI Tutor learning memory storing recent subjects, chapters, bookmarked questions, book references, revision progress, and practice history",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "recentSubjects": { "type": "array", "items": { "type": "string" } },
+        "recentChapters": { "type": "array", "items": { "type": "string" } },
+        "savedQuestions": { "type": "array", "items": { "type": "object" } },
+        "referencedBooks": { "type": "array", "items": { "type": "string" } },
+        "revisionProgress": { "type": "array", "items": { "type": "object" } },
+        "practiceHistory": { "type": "array", "items": { "type": "object" } },
+        "preferredModule": { "type": "string", "maxLength": 64 },
+        "weakTopics": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": [
+        "userId",
+        "recentSubjects",
+        "recentChapters",
+        "savedQuestions",
+        "referencedBooks",
+        "revisionProgress",
+        "practiceHistory",
+        "updatedAt",
+        "updatedAtMs"
+      ]
+    },
+    "TutorConversationRecord": {
+      "title": "TutorConversationRecord",
+      "description": "Per-user persisted NEXORA Intelligence Engine conversation history",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "moduleId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "classLevel": { "type": "string", "maxLength": 32 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "messages": { "type": "array", "items": { "type": "object" } },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "title", "moduleId", "messages", "updatedAt", "updatedAtMs"]
+    },
+    "KnowledgeBookMetadataRecord": {
+      "title": "KnowledgeBookMetadataRecord",
+      "description": "Admin-published shared textbook & curriculum index metadata for Book Intelligence",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 180 },
+        "fileName": { "type": "string", "maxLength": 240 },
+        "classLevel": { "type": "string", "maxLength": 32 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "board": { "type": "string", "enum": ["ICSE", "JEE", "Reference"] },
+        "totalPages": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "sizeBytes": { "type": "number" },
+        "chapterTitles": { "type": "array", "items": { "type": "string" } },
+        "definitionsCount": { "type": "number" },
+        "formulasCount": { "type": "number" },
+        "sourceType": { "type": "string", "enum": ["user_local", "admin_shared", "starter_library"] },
+        "uploadedByUid": { "type": "string", "maxLength": 128 },
+        "isPublished": { "type": "boolean" },
+        "indexedAt": { "type": "string", "format": "date-time" },
+        "indexedAtMs": { "type": "number" }
+      },
+      "required": [
+        "id",
+        "title",
+        "fileName",
+        "classLevel",
+        "subjectId",
+        "board",
+        "totalPages",
+        "chunkCount",
+        "sizeBytes",
+        "sourceType",
+        "uploadedByUid",
+        "isPublished",
+        "indexedAt",
+        "indexedAtMs"
+      ]
+    },
+    "KnowledgeBookChunkRecord": {
+      "title": "KnowledgeBookChunkRecord",
+      "description": "Indexed text chunk with verified page number and chapter label inside a shared knowledge book",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "bookId": { "type": "string", "maxLength": 128 },
+        "bookTitle": { "type": "string", "maxLength": 180 },
+        "classLevel": { "type": "string", "maxLength": 32 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "pageNumber": { "type": "number" },
+        "chapter": { "type": "string", "maxLength": 160 },
+        "heading": { "type": "string", "maxLength": 160 },
+        "chunkType": { "type": "string", "enum": ["concept", "definition", "formula", "example", "exercise", "chunk"] },
+        "text": { "type": "string", "maxLength": 8000 },
+        "keywords": { "type": "array", "items": { "type": "string" } },
+        "isPublished": { "type": "boolean" }
+      },
+      "required": ["id", "bookId", "bookTitle", "classLevel", "subjectId", "chapter", "heading", "chunkType", "text", "keywords", "isPublished"]
+    },
+    "FlashcardDeck": {
+      "title": "FlashcardDeck",
+      "description": "User-owned digital flashcard deck generated from a chapter or uploaded study notes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "sourceType": { "type": "string", "enum": ["chapter", "notes", "file"] },
+        "sourceLabel": { "type": "string", "maxLength": 180 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "classLevel": { "type": "string", "maxLength": 32 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "generatorMode": { "type": "string", "enum": ["gemini", "offline"] },
+        "cards": { "type": "array", "items": { "type": "object" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "title", "sourceType", "sourceLabel", "subjectId", "classLevel", "generatorMode", "cards", "createdAt", "createdAtMs", "updatedAt", "updatedAtMs"]
+    },
+    "CodingProject": {
+      "title": "CodingProject",
+      "description": "User-owned Coding Studio project containing source files across HTML/CSS/JS/Python/C/C++/Java/SQL",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "language": { "type": "string", "enum": ["html", "css", "javascript", "python", "c", "cpp", "java", "sql"] },
+        "description": { "type": "string", "maxLength": 500 },
+        "files": { "type": "array", "items": { "type": "object" } },
+        "lastOutput": { "type": "string", "maxLength": 4000 },
+        "completedChallenges": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "title", "language", "files", "createdAt", "createdAtMs", "updatedAt", "updatedAtMs"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Student community feed post sharing study notes, coding snippets, questions, or achievements",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorUsername": { "type": "string", "maxLength": 40 },
+        "authorAvatar": { "type": "string", "maxLength": 500 },
+        "authorGrade": { "type": "string", "maxLength": 24 },
+        "category": { "type": "string", "enum": ["note", "coding_project", "achievement", "question"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 3000 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "codeSnippet": { "type": "string", "maxLength": 6000 },
+        "codeLanguage": { "type": "string", "maxLength": 24 },
+        "likesCount": { "type": "number" },
+        "likedBy": { "type": "array", "items": { "type": "string" } },
+        "commentsCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "authorUid", "authorName", "category", "title", "content", "likesCount", "likedBy", "commentsCount", "createdAt", "createdAtMs"]
+    },
+    "CommunityComment": {
+      "title": "CommunityComment",
+      "description": "Comment on a community feed post",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "postId": { "type": "string", "maxLength": 128 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorAvatar": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "maxLength": 1200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "postId", "authorUid", "authorName", "text", "createdAt", "createdAtMs"]
+    },
+    "CommunityReport": {
+      "title": "CommunityReport",
+      "description": "User moderation report on a community post for admin review",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "postId": { "type": "string", "maxLength": 128 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reporterName": { "type": "string", "maxLength": 100 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "postId", "reporterUid", "reporterName", "reason", "status", "createdAt", "createdAtMs"]
+    },
+    "TicTacToeRoom": {
+      "title": "TicTacToeRoom",
+      "description": "Real-time 2-player multiplayer Tic-Tac-Toe room synchronized via room code",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "roomCode": { "type": "string", "maxLength": 16 },
+        "hostUid": { "type": "string", "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 100 },
+        "guestUid": { "type": "string", "maxLength": 128 },
+        "guestName": { "type": "string", "maxLength": 100 },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "board": { "type": "array" },
+        "turn": { "type": "string", "enum": ["X", "O"] },
+        "status": { "type": "string", "enum": ["waiting", "active", "completed"] },
+        "winnerSymbol": { "type": "string", "enum": ["X", "O", "draw", ""] },
+        "moveCount": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomCode", "hostUid", "hostName", "participantUids", "board", "turn", "status", "moveCount", "createdAtMs"]
+    },
+    "SmartStudyPlan": {
+      "title": "SmartStudyPlan",
+      "description": "User-owned adaptive study timetable with exam goals, weekly availability, and dynamically rebalanced sessions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "examGoal": { "type": "string", "enum": ["JEE Advanced", "JEE Main", "JEE Foundation", "NEET", "ICSE Board", "CBSE Board"] },
+        "examDate": { "type": "string", "maxLength": 10 },
+        "preferredSlot": { "type": "string", "enum": ["Morning", "Afternoon", "Evening", "Split Morning + Evening"] },
+        "dailyHours": { "type": "array" },
+        "focusSubjects": { "type": "array" },
+        "customNote": { "type": "string", "maxLength": 200 },
+        "sessionsJson": { "type": "string", "maxLength": 40000 },
+        "daysUntilExam": { "type": "number" },
+        "examPhase": { "type": "string", "maxLength": 40 },
+        "rebalanceCount": { "type": "number" },
+        "rebalanceSummary": { "type": "string", "maxLength": 300 },
+        "deferredTopics": { "type": "array" },
+        "generatedAt": { "type": "string", "format": "date-time" },
+        "lastRebalancedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "examGoal", "examDate", "preferredSlot", "dailyHours", "focusSubjects", "sessionsJson", "rebalanceCount", "updatedAt"]
     }
   },
   "firestore": {
@@ -1100,11 +1383,22 @@
     "/users/{userId}/friends/{friendId}": { "schema": "UserFriend", "description": "User-owned accepted friends list" },
     "/users/{userId}/blockedUsers/{blockedUid}": { "schema": "BlockedUser", "description": "User-owned blocked chat contacts" },
     "/users/{userId}/studioVideos/{videoId}": { "schema": "StudioVideo", "description": "User-owned NAXORA AI Studio video storyboards" },
+    "/users/{userId}/aiVideoJobs/{jobId}": { "schema": "AiVideoJob", "description": "User-owned Gemini AI Video Studio job records" },
     "/users/{userId}/imageCreations/{creationId}": { "schema": "ImageCreation", "description": "User-owned NAROXA Image Studio generated and edited images" },
     "/users/{userId}/xpEvents/{eventId}": { "schema": "XpEvent", "description": "Immutable idempotent XP activity log" },
     "/users/{userId}/inventory/{itemId}": { "schema": "UserInventoryItem", "description": "Permanent student reward inventory with active customization state" },
     "/users/{userId}/xpTransactions/{txId}": { "schema": "XpTransaction", "description": "Immutable XP spend and ledger transaction history" },
     "/users/{userId}/googleIntegrations/{serviceId}": { "schema": "GoogleIntegrationRecord", "description": "Owner-isolated per-user Google service connection metadata (never OAuth tokens)" },
+    "/users/{userId}/learningMemory/{entryId}": { "schema": "LearningMemorySnapshot", "description": "Per-user AI Tutor learning history, saved questions, and revision memory" },
+    "/users/{userId}/tutorConversations/{convId}": { "schema": "TutorConversationRecord", "description": "Per-user unified NEXORA Intelligence Engine conversation threads" },
+    "/users/{userId}/flashcardDecks/{deckId}": { "schema": "FlashcardDeck", "description": "User-owned saved digital flashcard decks in Personal Study Library" },
+    "/users/{userId}/codingProjects/{projectId}": { "schema": "CodingProject", "description": "User-owned Coding Studio multi-language source projects" },
+    "/communityPosts/{postId}": { "schema": "CommunityPost", "description": "Student community feed posts" },
+    "/communityPosts/{postId}/comments/{commentId}": { "schema": "CommunityComment", "description": "Comments inside a community feed post" },
+    "/communityReports/{reportId}": { "schema": "CommunityReport", "description": "Moderation reports submitted for community posts" },
+    "/tictactoe_rooms/{roomId}": { "schema": "TicTacToeRoom", "description": "Real-time 2-player Tic-Tac-Toe room synchronized via room code" },
+    "/knowledgeBooks/{bookId}": { "schema": "KnowledgeBookMetadataRecord", "description": "Admin-managed shared textbook index metadata" },
+    "/knowledgeBooks/{bookId}/chunks/{chunkId}": { "schema": "KnowledgeBookChunkRecord", "description": "Verified chapter/page chunks for shared knowledge books" },
     "/integrationSettings/{serviceId}": { "schema": "IntegrationSetting", "description": "Global Admin-managed integration availability toggles" },
     "/xpStoreItems/{itemId}": { "schema": "XpStoreItem", "description": "Admin-managed XP Store reward catalog" },
     "/xpStoreStudyAssets/{itemId}": { "schema": "ProtectedStudyAsset", "description": "Owner-protected study material download files strictly restricted to admins and verified purchasers" },
@@ -1149,6 +1443,7 @@
     "/questions/{questionId}": { "schema": "QuizQuestion", "description": "Shared ICSE and JEE question bank" },
     "/users/{userId}/quizAttempts/{attemptId}": { "schema": "QuizAttemptRecord", "description": "User-owned quiz attempt history" },
     "/users/{userId}/studySessions/{sessionId}": { "schema": "StudySession", "description": "User-owned study timer sessions" },
-    "/users/{userId}/studyTasks/{taskId}": { "schema": "StudyTask", "description": "User-owned study tasks and chapter statuses" }
+    "/users/{userId}/studyTasks/{taskId}": { "schema": "StudyTask", "description": "User-owned study tasks and chapter statuses" },
+    "/users/{userId}/smartStudyPlans/{planId}": { "schema": "SmartStudyPlan", "description": "User-owned smart study planner timetable and catch-up schedule state" }
   }
 }

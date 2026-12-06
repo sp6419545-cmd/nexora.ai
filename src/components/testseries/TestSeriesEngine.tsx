@@ -29,7 +29,7 @@ interface Section {
 }
 
 export const TestSeriesEngine: React.FC = () => {
-  const { user, setActiveView, recordQuizAttempt } = useApp();
+  const { user, setActiveView, openAiTutorWithContext, recordQuizAttempt } = useApp();
 
   const [testActive, setTestActive] = useState<boolean>(false);
   const [testSubmitted, setTestSubmitted] = useState<boolean>(false);
@@ -461,6 +461,42 @@ export const TestSeriesEngine: React.FC = () => {
                       <div className="mt-2 text-slate-700 dark:text-slate-300 leading-relaxed">
                         <MathRenderer content={q.explanation} />
                       </div>
+                    </div>
+
+                    <div className="mt-3 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const correctDisplay =
+                            q.type === 'mcq' && q.options
+                              ? `${String.fromCharCode(65 + Number(q.correctAnswer))}) ${q.options[Number(q.correctAnswer)] || q.correctAnswer}`
+                              : String(q.correctAnswer);
+                          const selectedDisplay =
+                            userAns !== undefined && userAns !== ''
+                              ? q.type === 'mcq' && q.options
+                                ? `${String.fromCharCode(65 + Number(userAns))}) ${q.options[Number(userAns)] || userAns}`
+                                : String(userAns)
+                              : 'Unattempted';
+                          openAiTutorWithContext({
+                            module: 'jee_tutor',
+                            subjectId: q.subjectId,
+                            chapterTitle: q.chapterTitle,
+                            classLevel: q.classLevel,
+                            questionText: q.text,
+                            options: q.options,
+                            selectedAnswer: selectedDisplay,
+                            correctAnswer: correctDisplay,
+                            difficulty: q.difficulty,
+                            examType: q.examType,
+                            prompt: `Explain this NTA CBT test question (${q.chapterTitle}) step-by-step:\n\n${q.text}`,
+                            autoSend: true,
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Ask JEE Tutor About This Question</span>
+                      </button>
                     </div>
                   </div>
                 );

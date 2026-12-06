@@ -1,194 +1,268 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
-  Wand2,
   Image as ImageIcon,
   Upload,
   Download,
   Copy,
   Check,
   Trash2,
-  RefreshCw,
-  AlertTriangle,
   Maximize2,
   X,
   RotateCcw,
-  StopCircle,
-  CheckCircle2,
-  Clock,
+  RotateCw,
   ArrowRight,
-  ShieldAlert,
+  ScanText,
+  Send,
+  Sliders,
+  AlertCircle,
+  Loader2,
+  RefreshCw,
+  Wand2,
+  Crop,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { getOptionalFirebaseAuthHeaders } from '../../services/authHeaders';
-import { parseJsonResponseSafe } from '../../utils/safeJsonFetch';
 import {
   deleteImageCreation,
   saveImageCreation,
   subscribeImageCreations,
 } from '../../services/imageCreationService';
 import {
-  containsDevanagariScript,
-  getDefaultProviderCapabilities,
-  IMAGE_ASPECT_RATIOS,
-  IMAGE_EDIT_PRESETS,
-  IMAGE_JOB_STAGE_LABELS,
-  IMAGE_STUDIO_STYLES,
-} from '../../utils/imageStudioUtils';
+  fetchGeminiAiStatus,
+  generateFreeTierVisualSvg,
+  generateGeminiImage,
+  GeminiClientApiError,
+  reportClientImageStudioEvent,
+} from '../../services/geminiAiService';
+import { GEMINI_IMAGE_STYLES_UI, isValidImageDataUrl } from '../../utils/geminiAiHelpers';
+import {
+  buildProceduralEducationalSvg,
+  renderSvgToRasterDataUrl,
+} from '../../utils/freeVisualGenerator';
+import { generateBiologySvgDiagram } from '../../utils/biologyTutorEngine';
 import type {
+  GeminiAiStatusResponse,
+  GeminiImageResponse,
   ImageCreationRecord,
-  ImageStudioAspectRatio,
-  ImageStudioJobStage,
+  ImageStudioQualityOption,
   ImageStudioStyleId,
-  NaroxaImageAdminConfig,
-  NaroxaImageProviderCapability,
 } from '../../types';
 
-interface ImageStudioConfigPayload {
-  ready: boolean;
-  setupMessage: string;
-  config: NaroxaImageAdminConfig;
-  activeProvider: NaroxaImageProviderCapability;
-  providers: NaroxaImageProviderCapability[];
-}
+type LocalFilterId = 'none' | 'contrast' | 'grayscale' | 'blueprint';
 
-interface GeneratedImageVariation {
-  dataUrl: string;
-  mimeType: string;
-  width?: number;
-  height?: number;
-}
-
-interface JobPollResponse {
-  jobId: string;
-  status: 'processing' | 'completed' | 'failed' | 'cancelled';
-  stage: ImageStudioJobStage;
-  stageLabel: string;
-  mode: 'generate' | 'edit';
-  providerId: NaroxaImageAdminConfig['activeProviderId'];
-  model: string;
-  originalPrompt: string;
-  enhancedPrompt: string;
-  images: GeneratedImageVariation[];
-  errorCode?: string;
-  errorMessage?: string;
-  setupRequired?: boolean;
-  elapsedMs?: number;
-}
-
-const ORDERED_STAGES: ImageStudioJobStage[] = [
-  'preparing_prompt',
-  'sending_request',
-  'generating_image',
-  'processing_result',
+const LOCAL_FILTERS: Array<{ id: LocalFilterId; label: string; css: string }> = [
+  { id: 'none', label: 'Original', css: 'none' },
+  { id: 'contrast', label: 'Sharp Ink', css: 'contrast(1.35) brightness(1.05)' },
+  { id: 'grayscale', label: 'B&W Print', css: 'grayscale(1) contrast(1.25)' },
+  { id: 'blueprint', label: 'Blueprint', css: 'sepia(0.5) hue-rotate(175deg) saturate(1.8) contrast(1.15)' },
 ];
 
-const QUICK_SAMPLE_PROMPTS = [
-  'Photorealistic solar system diorama in a modern science museum, dramatic lighting',
-  'हिमालय की बर्फीली पहाड़ियों के ऊपर सुनहरा सूर्योदय, वास्तविक फोटोग्राफी',
-  'Minimalist botanical poster of lotus anatomy with clean botanical linework',
-  'Isometric 3D physics laboratory bench with optical prism dispersing rainbow light',
+const UNCLEAR_OCR_ERROR =
+  'The uploaded image is unclear or has insufficient contrast/text to read reliably. Please try a sharper, high-contrast image.';
+
+async function extractTextViaTesseract(dataUrl: string): Promise<{ text: string; confidence: number }> {
+  const mod = await import('tesseract.js');
+  const createWorker = mod.createWorker || (mod as any).default?.createWorker;
+  if (typeof createWorker === 'function') {
+    const worker = await createWorker('eng');
+    try {
+      const result = await worker.recognize(dataUrl);
+      return {
+        text: (result?.data?.text || '').trim(),
+        confidence: Number(result?.data?.confidence ?? 0),
+      };
+    } finally {
+      await worker.terminate();
+    }
+  }
+  const recognize = (mod as any).recognize || (mod as any).default?.recognize;
+  if (typeof recognize === 'function') {
+    const res = await recognize(dataUrl, 'eng');
+    return {
+      text: (res?.data?.text || '').trim(),
+      confidence: Number(res?.data?.confidence ?? 0),
+    };
+  }
+  return { text: '', confidence: 0 };
+}
+
+async function convertDataUrlFormat(
+  sourceDataUrl: string,
+  mimeType: 'image/png' | 'image/jpeg',
+  maxCharsForFirestore?: number
+): Promise<string> {
+  if (typeof sourceDataUrl !== 'string' || !sourceDataUrl.trim()) {
+    return '';
+  }
+  if (
+    mimeType === 'image/png' &&
+    !maxCharsForFirestore &&
+    sourceDataUrl.startsWith('data:image/png')
+  ) {
+    return sourceDataUrl;
+  }
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      let w = img.naturalWidth || 1024;
+      let h = img.naturalHeight || 1024;
+      if (maxCharsForFirestore && Math.max(w, h) > 1080) {
+        const s = 1080 / Math.max(w, h);
+        w = Math.round(w * s);
+        h = Math.round(h * s);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(sourceDataUrl);
+        return;
+      }
+      if (mimeType === 'image/jpeg') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.drawImage(img, 0, 0, w, h);
+      let out = canvas.toDataURL(mimeType, mimeType === 'image/jpeg' ? 0.9 : undefined) || '';
+      if (maxCharsForFirestore && out.length > maxCharsForFirestore) {
+        out = canvas.toDataURL('image/jpeg', 0.72) || '';
+      }
+      resolve(out || sourceDataUrl);
+    };
+    img.onerror = () => resolve(sourceDataUrl);
+    img.src = sourceDataUrl;
+  });
+}
+
+type CanvasCropAspect = 'original' | '1:1' | '16:9' | '9:16' | '4:3';
+
+const CANVAS_CROP_OPTIONS: Array<{ id: CanvasCropAspect; label: string; ratio: number | null }> = [
+  { id: 'original', label: 'Original', ratio: null },
+  { id: '1:1', label: '1:1', ratio: 1 },
+  { id: '16:9', label: '16:9', ratio: 16 / 9 },
+  { id: '9:16', label: '9:16', ratio: 9 / 16 },
+  { id: '4:3', label: '4:3', ratio: 4 / 3 },
 ];
+
+function downloadDataUrlAsBlob(url: string, filename: string): void {
+  if (!url) return;
+  if (url.startsWith('data:')) {
+    try {
+      const commaIdx = url.indexOf(',');
+      const header = commaIdx >= 0 ? url.slice(0, commaIdx) : '';
+      const base64 = commaIdx >= 0 ? url.slice(commaIdx + 1) : '';
+      const mimeMatch = header.match(/data:([^;]+)/);
+      const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
 
 export const ImageStudioView: React.FC = () => {
-  const { user, isAuthenticated, isAdmin, setActiveView, setIsAuthModalOpen } = useApp();
+  const {
+    user,
+    isAuthenticated,
+    activeClass,
+    selectedSubjectId,
+    setActiveView,
+    setIsAuthModalOpen,
+    openAiTutorWithContext,
+  } = useApp();
   const uid = user?.uid || (user?.id !== 'guest-student' ? user?.id : '') || '';
 
-  // Server config & readiness
-  const [studioConfig, setStudioConfig] = useState<ImageStudioConfigPayload | null>(null);
-  const [loadingConfig, setLoadingConfig] = useState(true);
-  const [configError, setConfigError] = useState<string | null>(null);
+  // Uploaded / Canvas image state
+  const [uploadedDataUrl, setUploadedDataUrl] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string>('');
+  const [filterId, setFilterId] = useState<LocalFilterId>('none');
+  const [rotationDeg, setRotationDeg] = useState<number>(0);
+  const [cropAspect, setCropAspect] = useState<CanvasCropAspect>('original');
+  const [brightnessPct, setBrightnessPct] = useState<number>(100);
+  const [contrastPct, setContrastPct] = useState<number>(100);
+  const [studyCardCaption, setStudyCardCaption] = useState<string>('');
+  const [exportedDataUrl, setExportedDataUrl] = useState<string | null>(null);
 
-  // Studio Workspace State
-  const [mode, setMode] = useState<'generate' | 'edit'>('generate');
-  const [prompt, setPrompt] = useState('');
-  const [style, setStyle] = useState<ImageStudioStyleId>('realistic');
-  const [aspectRatio, setAspectRatio] = useState<ImageStudioAspectRatio>('1:1');
-  const [quality, setQuality] = useState<string>('standard');
-  const [variations, setVariations] = useState<number>(1);
-  const [autoEnhance, setAutoEnhance] = useState(true);
-  const [enhancedPreview, setEnhancedPreview] = useState<string | null>(null);
-  const [enhancedByAi, setEnhancedByAi] = useState(false);
-  const [enhancing, setEnhancing] = useState(false);
+  // OCR state
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrText, setOcrText] = useState('');
+  const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
-  // Reference image (Edit mode)
-  const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null);
-  const [referenceFileName, setReferenceFileName] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  // Local STEM Diagram Canvas preview
+  const [diagramTopic, setDiagramTopic] = useState('Plant Cell');
+  const [localSvgPreview, setLocalSvgPreview] = useState<{ title: string; svg: string; caption: string } | null>(
+    () => {
+      const diag = generateBiologySvgDiagram('Plant Cell');
+      return diag ? { title: diag.title, svg: diag.svgMarkup, caption: diag.caption } : null;
+    }
+  );
 
-  // Active generation job
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [jobStage, setJobStage] = useState<ImageStudioJobStage | null>(null);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [jobError, setJobError] = useState<string | null>(null);
-  const [setupRequiredBanner, setSetupRequiredBanner] = useState<string | null>(null);
+  // Image Generation state (Free Visual Studio default; optional Cloud Gemini Image Pro)
+  const [aiStatus, setAiStatus] = useState<GeminiAiStatusResponse | null>(null);
+  const [generatorEngine, setGeneratorEngine] = useState<'free_visual' | 'cloud_gemini'>('free_visual');
+  const [genPrompt, setGenPrompt] = useState<string>(
+    'Detailed labeled cross-section of a glowing volcanic mountain showing magma chamber and tectonic layers, clean textbook style'
+  );
+  const [genStyle, setGenStyle] = useState<ImageStudioStyleId>('educational');
+  const [genAspectRatio, setGenAspectRatio] = useState<'1:1' | '16:9' | '9:16' | '4:3'>('1:1');
+  const [genQuality, setGenQuality] = useState<ImageStudioQualityOption>('standard');
+  const [useUploadedAsReference, setUseUploadedAsReference] = useState<boolean>(false);
+  const [genLoading, setGenLoading] = useState<boolean>(false);
+  const [genError, setGenError] = useState<string | null>(null);
+  const [genNotice, setGenNotice] = useState<string | null>(null);
+  const [generatedResult, setGeneratedResult] = useState<GeminiImageResponse | null>(null);
+  const [savingGenerated, setSavingGenerated] = useState<boolean>(false);
 
-  // Output & Creations Gallery
-  const [generatedResults, setGeneratedResults] = useState<GeneratedImageVariation[]>([]);
-  const [lastCompletedMeta, setLastCompletedMeta] = useState<{
-    prompt: string;
-    enhancedPrompt: string;
-    style: ImageStudioStyleId;
-    aspectRatio: ImageStudioAspectRatio;
-    quality: string;
-    mode: 'generate' | 'edit';
-    providerId: NaroxaImageAdminConfig['activeProviderId'];
-    model: string;
-  } | null>(null);
+  // Creations Gallery & Interactive Zoom / Fullscreen Lightbox state
   const [creations, setCreations] = useState<ImageCreationRecord[]>([]);
-  const [savingId, setSavingId] = useState<number | null>(null);
+  const [savingGallery, setSavingGallery] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [previewModalItem, setPreviewModalItem] = useState<ImageCreationRecord | null>(null);
+  const [genZoom, setGenZoom] = useState<1 | 1.5 | 2>(1);
+  const [uploadZoom, setUploadZoom] = useState<1 | 1.5 | 2>(1);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState<1 | 1.5 | 2>(1);
 
-  const pollTimeoutRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const isMountedRef = useRef(true);
 
-  const fallbackCapabilities = useMemo(() => getDefaultProviderCapabilities(), []);
-  const activeProvider = studioConfig?.activeProvider || fallbackCapabilities[0];
-
-  const loadConfig = async () => {
-    setLoadingConfig(true);
-    setConfigError(null);
+  const loadGeminiStatus = async () => {
     try {
-      const resp = await fetch('/api/naroxa/image/config', { cache: 'no-store' });
-      const parsed = await parseJsonResponseSafe<ImageStudioConfigPayload>(resp);
-      if (!parsed.ok || !parsed.data) {
-        throw new Error(parsed.errorMessage || 'Unable to load Image Studio configuration.');
-      }
-      if (!isMountedRef.current) return;
-      setStudioConfig(parsed.data);
-
-      // Keep aspectRatio, quality & variations aligned with active provider capabilities
-      const cap = parsed.data.activeProvider;
-      if (cap) {
-        if (!cap.supportedAspectRatios.includes(aspectRatio)) {
-          setAspectRatio(cap.supportedAspectRatios[0] || '1:1');
-        }
-        if (cap.supportedQualities.length > 0 && !cap.supportedQualities.some((q) => q.id === quality)) {
-          setQuality(cap.supportedQualities[0].id);
-        }
-        const allowedVars = cap.supportedVariations.filter(
-          (v) => v <= (parsed.data?.config?.maxVariationsPerRequest || 4)
-        );
-        if (allowedVars.length > 0 && !allowedVars.includes(variations)) {
-          setVariations(allowedVars[0]);
-        }
-      }
-    } catch (err: any) {
-      if (!isMountedRef.current) return;
-      setConfigError(err?.message || 'Could not reach Image Studio server.');
-    } finally {
-      if (isMountedRef.current) setLoadingConfig(false);
-    }
+      const st = await fetchGeminiAiStatus();
+      if (isMountedRef.current) setAiStatus(st);
+    } catch {}
   };
 
   useEffect(() => {
     isMountedRef.current = true;
-    void loadConfig();
+    void loadGeminiStatus();
     return () => {
       isMountedRef.current = false;
-      if (pollTimeoutRef.current) window.clearTimeout(pollTimeoutRef.current);
     };
   }, []);
 
@@ -207,6 +281,456 @@ export const ImageStudioView: React.FC = () => {
     return () => unsub();
   }, [isAuthenticated, uid]);
 
+  const handleGenerateGeminiImage = async () => {
+    if (genLoading) return;
+    const cleanPrompt = (genPrompt || '').trim();
+    if (cleanPrompt.length < 3) {
+      setGenError('Please enter at least 3 characters describing the image you want to create.');
+      return;
+    }
+    setGenLoading(true);
+    setGenError(null);
+    setGenNotice(null);
+    setSavedNotice(null);
+
+    try {
+      if (generatorEngine === 'free_visual') {
+        const startedAt = Date.now();
+        try {
+          const freeRes = await generateFreeTierVisualSvg({
+            prompt: cleanPrompt,
+            style: genStyle,
+            aspectRatio: genAspectRatio,
+            quality: genQuality,
+          });
+          if (freeRes?.svgMarkup) {
+            const rasterUrl = await renderSvgToRasterDataUrl(
+              freeRes.svgMarkup,
+              'image/png',
+              genAspectRatio
+            );
+            if (isValidImageDataUrl(rasterUrl) && isMountedRef.current) {
+              setGenZoom(1);
+              setGeneratedResult({
+                ...freeRes,
+                imageDataUrl: rasterUrl,
+                sourceType: 'gemini_svg',
+                enhancedPrompt: freeRes.enhancedPrompt || cleanPrompt,
+              });
+              return;
+            }
+          }
+        } catch {
+          // Fall back gracefully to local topic-aware vector diagram without faking Gemini output
+        }
+
+        const localSvg = buildProceduralEducationalSvg({
+          prompt: cleanPrompt,
+          style: genStyle,
+          aspectRatio: genAspectRatio,
+        });
+        const localPng = await renderSvgToRasterDataUrl(localSvg, 'image/png', genAspectRatio);
+        if (!isValidImageDataUrl(localPng)) {
+          throw new Error('Unable to rasterize local visual illustration in this browser.');
+        }
+        reportClientImageStudioEvent('local_visual');
+        if (isMountedRef.current) {
+          setGenZoom(1);
+          setGeneratedResult({
+            ok: true,
+            model: 'nexora-local-canvas',
+            sourceType: 'local_canvas',
+            svgMarkup: localSvg,
+            enhancedPrompt: cleanPrompt,
+            imageDataUrl: localPng,
+            mimeType: 'image/png',
+            aspectRatio: genAspectRatio,
+            style: genStyle,
+            quality: genQuality,
+            latencyMs: Math.max(12, Date.now() - startedAt),
+            createdAt: new Date().toISOString(),
+          });
+          setGenNotice(
+            'Rendered locally via Free Visual Canvas (0 billing & 0 quota consumed). Export ready in PNG & JPG.'
+          );
+        }
+        return;
+      }
+
+      const shouldEdit = useUploadedAsReference && Boolean(uploadedDataUrl);
+      let refBase64: string | undefined;
+      let refMime: string | undefined;
+      if (shouldEdit && uploadedDataUrl) {
+        const commaIdx = uploadedDataUrl.indexOf(',');
+        refBase64 = commaIdx >= 0 ? uploadedDataUrl.slice(commaIdx + 1) : uploadedDataUrl;
+        const mimeMatch = uploadedDataUrl.match(/^data:([^;]+);/);
+        refMime = mimeMatch ? mimeMatch[1] : 'image/png';
+      }
+
+      const res = await generateGeminiImage({
+        prompt: cleanPrompt,
+        style: genStyle,
+        aspectRatio: genAspectRatio,
+        quality: genQuality,
+        mode: shouldEdit ? 'edit' : 'generate',
+        referenceImageBase64: refBase64,
+        referenceImageMimeType: refMime,
+      });
+
+      if (!res || !isValidImageDataUrl(res.imageDataUrl)) {
+        throw new Error('Image service returned an empty or invalid image response. Please try again.');
+      }
+
+      if (isMountedRef.current) {
+        setGenZoom(1);
+        setGeneratedResult({
+          ...res,
+          sourceType: 'cloud_gemini_image',
+          enhancedPrompt: typeof res.enhancedPrompt === 'string' ? res.enhancedPrompt : cleanPrompt,
+        });
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setGeneratedResult(null);
+        const msg =
+          err instanceof GeminiClientApiError
+            ? err.billingRequired
+              ? 'Cloud Gemini image generation requires a billing-enabled Gemini project. Switch to Free Visual Studio above for instant PNG & JPG visuals without billing.'
+              : err.message
+            : err?.message || 'Image generation failed. Please try again.';
+        setGenError(msg);
+      }
+    } finally {
+      if (isMountedRef.current) setGenLoading(false);
+      void loadGeminiStatus();
+    }
+  };
+
+  const handleDownloadGenerated = async (format: 'png' | 'jpg') => {
+    const srcUrl = generatedResult?.imageDataUrl;
+    if (!srcUrl || !isValidImageDataUrl(srcUrl)) return;
+    const outUrl =
+      format === 'jpg'
+        ? await convertDataUrlFormat(srcUrl, 'image/jpeg')
+        : await convertDataUrlFormat(srcUrl, 'image/png');
+    if (!outUrl) return;
+    downloadDataUrlAsBlob(outUrl, `nexora-image-${Date.now()}.${format}`);
+  };
+
+  const handleLoadGeneratedIntoCanvas = () => {
+    const srcUrl = generatedResult?.imageDataUrl;
+    if (!srcUrl || !isValidImageDataUrl(srcUrl)) return;
+    setUploadedDataUrl(srcUrl);
+    setUploadedFileName(`${(genPrompt || 'nexora-visual').slice(0, 32)}.png`);
+    setExportedDataUrl(null);
+    setOcrText('');
+    setOcrConfidence(null);
+    setStatusError(null);
+    setFilterId('none');
+    setRotationDeg(0);
+    setCropAspect('original');
+    setBrightnessPct(100);
+    setContrastPct(100);
+    reportClientImageStudioEvent('edit');
+    document.getElementById('canvas-photo-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleSaveGeneratedToGallery = async () => {
+    const srcUrl = generatedResult?.imageDataUrl;
+    if (!generatedResult || !srcUrl || !isValidImageDataUrl(srcUrl)) return;
+    if (!isAuthenticated || !uid) {
+      setIsAuthModalOpen(true);
+      return;
+    }
+    setSavingGenerated(true);
+    setGenError(null);
+    try {
+      const firestoreSafeUrl =
+        srcUrl.length <= 750000
+          ? srcUrl
+          : await convertDataUrlFormat(srcUrl, 'image/jpeg', 750000);
+
+      if (!firestoreSafeUrl) {
+        throw new Error('Image data could not be prepared for saving.');
+      }
+
+      const safePrompt = (genPrompt || '').trim().slice(0, 1150) || 'Generated Visual';
+      const safeEnhanced =
+        typeof generatedResult.enhancedPrompt === 'string' && generatedResult.enhancedPrompt.trim()
+          ? generatedResult.enhancedPrompt.slice(0, 2300)
+          : safePrompt;
+
+      await saveImageCreation(uid, {
+        id: `creation_${Date.now()}`,
+        userId: uid,
+        prompt: safePrompt,
+        enhancedPrompt: safeEnhanced,
+        style: generatedResult.style || genStyle,
+        aspectRatio: generatedResult.aspectRatio || genAspectRatio,
+        quality: generatedResult.quality || genQuality,
+        mode: useUploadedAsReference && uploadedDataUrl ? 'edit' : 'generate',
+        providerId: 'gemini_image',
+        model: generatedResult.model || 'gemini-image',
+        imageUrl: firestoreSafeUrl,
+        createdAt: generatedResult.createdAt || new Date().toISOString(),
+        createdAtMs: Date.now(),
+      });
+      if (isMountedRef.current) {
+        setSavedNotice('Saved artwork to My Creations.');
+        window.setTimeout(() => {
+          if (isMountedRef.current) setSavedNotice(null);
+        }, 2800);
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setGenError(err?.message || 'Unable to save artwork to My Creations.');
+      }
+    } finally {
+      if (isMountedRef.current) setSavingGenerated(false);
+    }
+  };
+
+  const activeFilter = LOCAL_FILTERS.find((f) => f.id === filterId) || LOCAL_FILTERS[0];
+  const combinedCanvasFilterCss = [
+    brightnessPct !== 100 ? `brightness(${brightnessPct}%)` : '',
+    contrastPct !== 100 ? `contrast(${contrastPct}%)` : '',
+    activeFilter.css !== 'none' ? activeFilter.css : '',
+  ]
+    .filter(Boolean)
+    .join(' ') || 'none';
+
+  const handleUploadImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!/^image\/(png|jpeg|jpg|webp|gif|bmp)$/i.test(file.type)) {
+      setStatusError('Please upload a PNG, JPG, or WEBP image.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setStatusError('Image file must be 10 MB or smaller.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && isMountedRef.current) {
+        setUploadedDataUrl(reader.result);
+        setUploadedFileName(file.name);
+        setExportedDataUrl(null);
+        setOcrText('');
+        setOcrConfidence(null);
+        setStatusError(null);
+        setFilterId('none');
+        setRotationDeg(0);
+        setCropAspect('original');
+        setBrightnessPct(100);
+        setContrastPct(100);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const renderCanvasExportDataUrl = async (
+    exportMime: 'image/png' | 'image/jpeg' = 'image/png'
+  ): Promise<string | null> => {
+    if (!uploadedDataUrl) return null;
+    return await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const swap = rotationDeg % 180 !== 0;
+        const rotW = Math.max(1, swap ? img.height : img.width);
+        const rotH = Math.max(1, swap ? img.width : img.height);
+
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = rotW;
+        tempCanvas.height = rotH;
+        const tctx = tempCanvas.getContext('2d');
+        if (!tctx) {
+          resolve(null);
+          return;
+        }
+        tctx.translate(rotW / 2, rotH / 2);
+        tctx.rotate((rotationDeg * Math.PI) / 180);
+        tctx.drawImage(img, -img.width / 2, -img.height / 2, img.width, img.height);
+
+        const selectedCrop = CANVAS_CROP_OPTIONS.find((c) => c.id === cropAspect);
+        let sx = 0;
+        let sy = 0;
+        let sw = rotW;
+        let sh = rotH;
+        if (selectedCrop?.ratio) {
+          const targetRatio = selectedCrop.ratio;
+          const currentRatio = rotW / rotH;
+          if (currentRatio > targetRatio) {
+            sw = Math.max(1, Math.round(rotH * targetRatio));
+            sx = Math.round((rotW - sw) / 2);
+          } else if (currentRatio < targetRatio) {
+            sh = Math.max(1, Math.round(rotW / targetRatio));
+            sy = Math.round((rotH - sh) / 2);
+          }
+        }
+
+        const maxDim = 1280;
+        const scale = Math.min(1, maxDim / Math.max(sw, sh, 1));
+        const w = Math.max(120, Math.round(sw * scale));
+        const h = Math.max(120, Math.round(sh * scale));
+        const bannerH = studyCardCaption.trim() ? 64 : 0;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h + bannerH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = exportMime === 'image/jpeg' ? '#ffffff' : '#0f172a';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.save();
+        ctx.filter = combinedCanvasFilterCss;
+        ctx.drawImage(tempCanvas, sx, sy, sw, sh, 0, 0, w, h);
+        ctx.restore();
+
+        if (bannerH > 0) {
+          ctx.fillStyle = '#1e1b4b';
+          ctx.fillRect(0, h, w, bannerH);
+          ctx.fillStyle = '#e0e7ff';
+          ctx.font = 'bold 20px sans-serif';
+          ctx.fillText(studyCardCaption.trim().slice(0, 72), 20, h + 38);
+        }
+
+        resolve(canvas.toDataURL(exportMime, exportMime === 'image/jpeg' ? 0.92 : undefined));
+      };
+      img.onerror = () => resolve(null);
+      img.src = uploadedDataUrl;
+    });
+  };
+
+  const handleRunOcr = async () => {
+    if (!uploadedDataUrl) {
+      setStatusError('Upload a question photo or diagram first to run OCR.');
+      return;
+    }
+    setOcrLoading(true);
+    setStatusError(null);
+    setOcrText('');
+    setOcrConfidence(null);
+
+    try {
+      const processedUrl = (await renderCanvasExportDataUrl()) || uploadedDataUrl;
+      const result = await extractTextViaTesseract(processedUrl);
+      if (!isMountedRef.current) return;
+
+      const cleaned = result.text.trim();
+      if (cleaned.replace(/\s+/g, '').length < 3 || result.confidence < 25) {
+        setStatusError(UNCLEAR_OCR_ERROR);
+        setOcrText('');
+        setOcrConfidence(result.confidence);
+      } else {
+        setOcrText(cleaned);
+        setOcrConfidence(Math.round(result.confidence));
+      }
+    } catch {
+      if (isMountedRef.current) {
+        setStatusError(UNCLEAR_OCR_ERROR);
+      }
+    } finally {
+      if (isMountedRef.current) setOcrLoading(false);
+    }
+  };
+
+  const handleSendOcrToTutor = () => {
+    const textToSend = ocrText.trim();
+    if (!textToSend) {
+      setStatusError('Run OCR extraction or enter text before sending to AI Tutor.');
+      return;
+    }
+    openAiTutorWithContext({
+      module: 'image_pro',
+      subjectId: selectedSubjectId || undefined,
+      classLevel: activeClass,
+      prompt: textToSend,
+      questionText: textToSend,
+      autoSend: true,
+    });
+  };
+
+  const handleDownloadEdited = async (format: 'png' | 'jpg') => {
+    const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
+    const outUrl = (await renderCanvasExportDataUrl(mime)) || uploadedDataUrl;
+    if (!outUrl) return;
+    setExportedDataUrl(outUrl);
+    reportClientImageStudioEvent('edit');
+    downloadDataUrlAsBlob(outUrl, `nexora-image-pro-${Date.now()}.${format}`);
+  };
+
+  const handleSaveToGallery = async () => {
+    if (!isAuthenticated || !uid) {
+      setIsAuthModalOpen(true);
+      return;
+    }
+    const outUrl = (await renderCanvasExportDataUrl('image/jpeg')) || exportedDataUrl || uploadedDataUrl;
+    if (!outUrl) return;
+
+    setSavingGallery(true);
+    try {
+      reportClientImageStudioEvent('edit');
+      await saveImageCreation(uid, {
+        id: `creation_${Date.now()}`,
+        userId: uid,
+        prompt: studyCardCaption.trim() || uploadedFileName || 'NEXORA Image Pro Study Card',
+        enhancedPrompt: ocrText.trim() || studyCardCaption.trim() || 'Local Canvas Study Edit',
+        style: 'illustration',
+        aspectRatio: cropAspect === 'original' ? '1:1' : cropAspect,
+        quality: 'standard',
+        mode: 'edit',
+        providerId: 'huggingface_free',
+        model: 'nexora-image-pro-canvas',
+        imageUrl: outUrl,
+        createdAt: new Date().toISOString(),
+        createdAtMs: Date.now(),
+      });
+      if (isMountedRef.current) {
+        setSavedNotice('Saved study card to My Creations.');
+        window.setTimeout(() => {
+          if (isMountedRef.current) setSavedNotice(null);
+        }, 2600);
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setStatusError(err?.message || 'Unable to save to My Creations.');
+      }
+    } finally {
+      if (isMountedRef.current) setSavingGallery(false);
+    }
+  };
+
+  const handleDownloadUrl = (url: string, filenamePrefix = 'nexora-image') => {
+    const ext = url.startsWith('data:image/jpeg') ? 'jpg' : 'png';
+    downloadDataUrlAsBlob(url, `${filenamePrefix}-${Date.now()}.${ext}`);
+  };
+
+  const handleDeleteCreation = async (record: ImageCreationRecord) => {
+    if (!uid) return;
+    try {
+      await deleteImageCreation(uid, record);
+      if (previewModalItem?.id === record.id) setPreviewModalItem(null);
+    } catch (err: any) {
+      setStatusError(err?.message || 'Could not delete creation.');
+    }
+  };
+
+  const handleRenderLocalStemDiagram = (topic: string) => {
+    setDiagramTopic(topic);
+    const diag = generateBiologySvgDiagram(topic);
+    setLocalSvgPreview(
+      diag ? { title: diag.title, svg: diag.svgMarkup, caption: diag.caption } : null
+    );
+  };
+
   const handleCopyText = async (text: string, key: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -214,354 +738,8 @@ export const ImageStudioView: React.FC = () => {
       window.setTimeout(() => {
         if (isMountedRef.current) setCopiedKey((prev) => (prev === key ? null : prev));
       }, 1800);
-    } catch {
-      // Clipboard fallback ignored
-    }
+    } catch {}
   };
-
-  const handleEnhancePrompt = async (): Promise<string | null> => {
-    const clean = prompt.trim();
-    if (!clean) {
-      setJobError('Enter an image prompt first before enhancing.');
-      return null;
-    }
-    setEnhancing(true);
-    setJobError(null);
-    try {
-      const authHeaders = await getOptionalFirebaseAuthHeaders();
-      const resp = await fetch('/api/naroxa/image/enhance-prompt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          prompt: clean,
-          style,
-          aspectRatio,
-          mode,
-        }),
-      });
-      const parsed = await parseJsonResponseSafe<{
-        ok?: boolean;
-        enhancedPrompt?: string;
-        enhancedByAi?: boolean;
-        message?: string;
-      }>(resp);
-      if (!parsed.ok || !parsed.data?.enhancedPrompt) {
-        throw new Error(parsed.data?.message || 'Unable to enhance prompt right now.');
-      }
-      if (!isMountedRef.current) return null;
-      setEnhancedPreview(parsed.data.enhancedPrompt);
-      setEnhancedByAi(Boolean(parsed.data.enhancedByAi));
-      return parsed.data.enhancedPrompt;
-    } catch (err: any) {
-      if (isMountedRef.current) {
-        setJobError(err?.message || 'Failed to enhance prompt.');
-      }
-      return null;
-    } finally {
-      if (isMountedRef.current) setEnhancing(false);
-    }
-  };
-
-  const handleReferenceUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) {
-      setJobError('Please upload a valid PNG, JPG, or WEBP reference image.');
-      e.target.value = '';
-      return;
-    }
-    if (file.size > 8 * 1024 * 1024) {
-      setJobError('Reference image must be 8 MB or smaller.');
-      e.target.value = '';
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string' && isMountedRef.current) {
-        setReferenceImageUrl(reader.result);
-        setReferenceFileName(file.name);
-        setMode('edit');
-        setJobError(null);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const pollJobStatus = async (jobId: string) => {
-    if (!isMountedRef.current) return;
-    try {
-      const authHeaders = await getOptionalFirebaseAuthHeaders();
-      const resp = await fetch(`/api/naroxa/image/jobs/${encodeURIComponent(jobId)}`, {
-        headers: authHeaders,
-        cache: 'no-store',
-      });
-      const parsed = await parseJsonResponseSafe<JobPollResponse>(resp);
-      if (!isMountedRef.current) return;
-
-      if (!parsed.ok || !parsed.data) {
-        setIsGenerating(false);
-        setActiveJobId(null);
-        setJobError(parsed.errorMessage || 'Lost track of image generation job.');
-        return;
-      }
-
-      const job = parsed.data;
-      setJobStage(job.stage);
-      if (job.enhancedPrompt) {
-        setEnhancedPreview(job.enhancedPrompt);
-      }
-
-      if (job.status === 'processing') {
-        pollTimeoutRef.current = window.setTimeout(() => {
-          void pollJobStatus(jobId);
-        }, 1200);
-        return;
-      }
-
-      setIsGenerating(false);
-      setActiveJobId(null);
-
-      if (job.status === 'cancelled') {
-        setJobError('Image generation was cancelled.');
-        return;
-      }
-
-      if (job.status === 'failed') {
-        if (job.setupRequired) {
-          setSetupRequiredBanner(
-            job.errorMessage || 'An active free-tier (HF_TOKEN) or paid image provider must be configured on the server.'
-          );
-        } else {
-          setJobError(job.errorMessage || 'Image generation failed. Please adjust your prompt and retry.');
-        }
-        return;
-      }
-
-      // Completed!
-      setGeneratedResults(job.images || []);
-      setLastCompletedMeta({
-        prompt: job.originalPrompt,
-        enhancedPrompt: job.enhancedPrompt,
-        style,
-        aspectRatio,
-        quality,
-        mode: job.mode,
-        providerId: job.providerId,
-        model: job.model,
-      });
-
-      // Automatically persist to Firebase My Creations when signed in
-      if (isAuthenticated && uid && (job.images || []).length > 0) {
-        for (const img of job.images) {
-          const newRec: ImageCreationRecord = {
-            id: `creation_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            userId: uid,
-            prompt: job.originalPrompt,
-            enhancedPrompt: job.enhancedPrompt,
-            style,
-            aspectRatio,
-            quality,
-            mode: job.mode,
-            providerId: job.providerId,
-            model: job.model,
-            imageUrl: img.dataUrl,
-            createdAt: new Date().toISOString(),
-            createdAtMs: Date.now(),
-          };
-          void saveImageCreation(uid, newRec).catch(() => {});
-        }
-      }
-    } catch {
-      if (!isMountedRef.current) return;
-      setIsGenerating(false);
-      setActiveJobId(null);
-      setJobError('Network interruption while polling image generation status.');
-    }
-  };
-
-  const handleGenerateOrEdit = async () => {
-    if (isGenerating) return;
-    const cleanPrompt = prompt.trim();
-    if (!cleanPrompt) {
-      setJobError('Please enter a prompt describing the image you want to create.');
-      return;
-    }
-    if (mode === 'edit' && !referenceImageUrl) {
-      setJobError('Upload or select a reference image first to edit it.');
-      return;
-    }
-
-    setJobError(null);
-    setSetupRequiredBanner(null);
-    setSavedNotice(null);
-
-    let promptToSend = cleanPrompt;
-    if (autoEnhance) {
-      const enhanced = await handleEnhancePrompt();
-      if (enhanced) {
-        promptToSend = enhanced;
-      }
-    }
-
-    setIsGenerating(true);
-    setJobStage('preparing_prompt');
-    setGeneratedResults([]);
-
-    try {
-      const authHeaders = await getOptionalFirebaseAuthHeaders();
-      const resp = await fetch('/api/naroxa/image/jobs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          prompt: promptToSend,
-          style,
-          aspectRatio,
-          quality,
-          variations,
-          mode,
-          ...(mode === 'edit' && referenceImageUrl ? { referenceImage: referenceImageUrl } : {}),
-          clientRequestId: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        }),
-      });
-
-      const parsed = await parseJsonResponseSafe<{
-        jobId?: string;
-        stage?: ImageStudioJobStage;
-        error?: string;
-        setupRequired?: boolean;
-        message?: string;
-      }>(resp);
-
-      if (!parsed.ok || !parsed.data?.jobId) {
-        setIsGenerating(false);
-        setJobStage(null);
-        if (parsed.data?.setupRequired || parsed.data?.error === 'IMAGE_PROVIDER_NOT_CONFIGURED') {
-          setSetupRequiredBanner(
-            parsed.data?.message ||
-              'Real AI image generation requires an active billing-enabled provider configured in server settings.'
-          );
-        } else {
-          setJobError(parsed.data?.message || parsed.errorMessage || 'Unable to start image generation.');
-        }
-        return;
-      }
-
-      setActiveJobId(parsed.data.jobId);
-      setJobStage(parsed.data.stage || 'sending_request');
-      void pollJobStatus(parsed.data.jobId);
-    } catch (err: any) {
-      if (!isMountedRef.current) return;
-      setIsGenerating(false);
-      setJobStage(null);
-      setJobError(err?.message || 'Unable to reach NAROXA Image Studio server.');
-    }
-  };
-
-  const handleCancelJob = async () => {
-    if (!activeJobId) return;
-    if (pollTimeoutRef.current) {
-      window.clearTimeout(pollTimeoutRef.current);
-      pollTimeoutRef.current = null;
-    }
-    try {
-      const authHeaders = await getOptionalFirebaseAuthHeaders();
-      await fetch(`/api/naroxa/image/jobs/${encodeURIComponent(activeJobId)}/cancel`, {
-        method: 'POST',
-        headers: authHeaders,
-      });
-    } catch {
-      // Ignore cancel error
-    }
-    if (isMountedRef.current) {
-      setIsGenerating(false);
-      setActiveJobId(null);
-      setJobStage('cancelled');
-    }
-  };
-
-  const handleDownloadUrl = (url: string, filenamePrefix = 'naroxa-image') => {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${filenamePrefix}-${Date.now()}.png`;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const handleManualSaveCreation = async (img: GeneratedImageVariation, index: number) => {
-    if (!isAuthenticated || !uid) {
-      setIsAuthModalOpen(true);
-      return;
-    }
-    setSavingId(index);
-    try {
-      await saveImageCreation(uid, {
-        id: `creation_${Date.now()}_${index}`,
-        userId: uid,
-        prompt: lastCompletedMeta?.prompt || prompt.trim(),
-        enhancedPrompt: lastCompletedMeta?.enhancedPrompt || enhancedPreview || prompt.trim(),
-        style: lastCompletedMeta?.style || style,
-        aspectRatio: lastCompletedMeta?.aspectRatio || aspectRatio,
-        quality: lastCompletedMeta?.quality || quality,
-        mode: lastCompletedMeta?.mode || mode,
-        providerId: lastCompletedMeta?.providerId || activeProvider.providerId,
-        model: lastCompletedMeta?.model || studioConfig?.config?.activeModel || activeProvider.models[0],
-        imageUrl: img.dataUrl,
-        createdAt: new Date().toISOString(),
-        createdAtMs: Date.now(),
-      });
-      setSavedNotice('Saved creation to My Creations gallery.');
-      window.setTimeout(() => {
-        if (isMountedRef.current) setSavedNotice(null);
-      }, 2600);
-    } catch (err: any) {
-      setJobError(err?.message || 'Unable to save image to My Creations.');
-    } finally {
-      if (isMountedRef.current) setSavingId(null);
-    }
-  };
-
-  const handleDeleteCreation = async (record: ImageCreationRecord) => {
-    if (!uid) return;
-    try {
-      await deleteImageCreation(uid, record);
-      if (previewModalItem?.id === record.id) {
-        setPreviewModalItem(null);
-      }
-    } catch (err: any) {
-      setJobError(err?.message || 'Could not delete creation.');
-    }
-  };
-
-  const handleReusePrompt = (record: ImageCreationRecord) => {
-    setPrompt(record.prompt);
-    setEnhancedPreview(record.enhancedPrompt);
-    setStyle(record.style);
-    if (activeProvider.supportedAspectRatios.includes(record.aspectRatio)) {
-      setAspectRatio(record.aspectRatio);
-    }
-    setMode('generate');
-    setPreviewModalItem(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleEditFromImage = (url: string, label = 'gallery-image.png') => {
-    setReferenceImageUrl(url);
-    setReferenceFileName(label);
-    setMode('edit');
-    setPreviewModalItem(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const allowedAspectRatios = IMAGE_ASPECT_RATIOS.filter((ratio) =>
-    activeProvider.supportedAspectRatios.includes(ratio.id)
-  );
-  const allowedVariations = activeProvider.supportedVariations.filter(
-    (v) => v <= (studioConfig?.config?.maxVariationsPerRequest || 4)
-  );
-  const isHindiInput = containsDevanagariScript(prompt);
 
   return (
     <div data-testid="image-studio-view" className="space-y-6 pb-12">
@@ -569,585 +747,819 @@ export const ImageStudioView: React.FC = () => {
       <section className="p-5 sm:p-7 rounded-3xl bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900 text-white border border-indigo-500/30 shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-xs font-bold">
-              <ImageIcon className="w-3.5 h-3.5 text-cyan-300" />
-              <span>NAROXA IMAGE STUDIO • Prompt-Accurate AI Art &amp; Visual Engine</span>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 text-xs font-bold">
+              <ImageIcon className="w-3.5 h-3.5 text-emerald-300" />
+              <span>NEXORA IMAGE PRO • Gemini AI Generation + Local OCR &amp; Study Editor</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-              AI Image Studio
+              NEXORA AI Image Pro
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Generate high-clarity artwork, educational diagrams, photography, 3D renders, or upload reference images to edit them — with bilingual Hindi &amp; English Smart Prompt Enhancement.
+              Generate high-clarity educational visuals, 3D renders, and study illustrations with Google Gemini Image Pro, or upload textbook photos for Canvas editing and OCR solving.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-            {loadingConfig ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15">
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Checking Engine...</span>
+            <span
+              data-testid="image-pro-gemini-status-badge"
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border ${
+                aiStatus?.services?.image?.status === 'ready'
+                  ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                  : aiStatus?.services?.image?.status === 'error'
+                    ? 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                    : aiStatus?.services?.image?.status === 'disabled'
+                      ? 'bg-slate-500/20 border-slate-400/40 text-slate-200'
+                      : 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>
+                {!aiStatus
+                  ? 'Local Tools Ready'
+                  : aiStatus.services?.image?.status === 'ready'
+                    ? `Image Service Connected`
+                    : aiStatus.services?.image?.status === 'error'
+                      ? 'Temporarily Unavailable'
+                      : aiStatus.services?.image?.status === 'disabled'
+                        ? 'Paused by Admin'
+                        : 'Offline Canvas Ready'}
               </span>
-            ) : studioConfig?.ready ? (
-              <span
-                data-testid="image-studio-status-ready"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
-                <span>
-                  {activeProvider.label} ({activeProvider.tier === 'free' ? 'Free Tier' : 'Paid Tier'}) • {studioConfig.config.activeModel}
-                </span>
-              </span>
-            ) : (
-              <span
-                data-testid="image-studio-status-setup"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200"
-              >
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-300" />
-                <span>
-                  Setup Pending ({activeProvider.label} • {activeProvider.tier === 'free' ? 'Free Key Needed' : 'Paid Key'})
-                </span>
-              </span>
-            )}
+            </span>
             <button
               type="button"
-              onClick={() => setActiveView('studio')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white cursor-pointer"
+              onClick={() => void loadGeminiStatus()}
+              aria-label="Refresh Gemini Image status"
+              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
             >
-              <span>9:16 Video Studio</span>
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('chatbot')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Open AI Tutor</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
       </section>
 
-      {/* Honest Provider Setup Banner */}
-      {!loadingConfig && (studioConfig && !studioConfig.ready || setupRequiredBanner) && (
+      {/* Honest Gemini Key / Status Banner when unconfigured */}
+      {aiStatus && !aiStatus.keyConfigured && (
         <div
-          data-testid="image-provider-setup-banner"
-          className="p-4 sm:p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          data-testid="image-pro-offline-disclosure"
+          className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 flex items-start gap-3 text-xs"
         >
-          <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
-              <ShieldAlert className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <h2 className="text-sm font-extrabold text-amber-950 dark:text-amber-100">
-                Image Provider Setup Required
-              </h2>
-              <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
-                {setupRequiredBanner || studioConfig?.setupMessage}
-              </p>
-              <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                Smart Prompt Enhancement (Hindi &amp; English), Reference Image Upload, and My Creations remain active.
-              </p>
-            </div>
+          <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-extrabold text-amber-950 dark:text-amber-100">
+              GEMINI_API_KEY Not Configured — Cloud Image Generation Paused
+            </p>
+            <p className="text-amber-800 dark:text-amber-200 leading-relaxed">
+              Live Gemini Image Pro requests require <code className="font-mono font-bold">GEMINI_API_KEY</code> in server secrets. Meanwhile, Local Photo Upload, Canvas Filters, Biology SVG Diagrams, and Tesseract OCR Question Solving work 100% locally.
+            </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+        </div>
+      )}
+
+      {/* Gemini AI Image Pro Generation Studio */}
+      <section
+        data-testid="gemini-image-pro-section"
+        className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Wand2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span>AI Image Pro Generator</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Generate educational diagrams &amp; illustrations with Free Visual Studio (No Billing) or Cloud Gemini Image Pro (Paid Tier).
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold">
             <button
               type="button"
-              onClick={() => void loadConfig()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold text-amber-900 dark:text-amber-100 hover:bg-amber-100/60 cursor-pointer"
+              data-testid="image-engine-free"
+              onClick={() => {
+                setGeneratorEngine('free_visual');
+                setGenError(null);
+              }}
+              className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                generatorEngine === 'free_visual'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Re-check</span>
+              Free Visual Studio
             </button>
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setActiveView('admin')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
-              >
-                <span>Open AI Configuration</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <button
+              type="button"
+              data-testid="image-engine-cloud"
+              onClick={() => {
+                setGeneratorEngine('cloud_gemini');
+                setGenError(null);
+                setGenNotice(null);
+              }}
+              className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                generatorEngine === 'cloud_gemini'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              Cloud Gemini Pro (Paid Tier)
+            </button>
           </div>
         </div>
-      )}
 
-      {configError && (
-        <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2">
-          <span>{configError}</span>
-          <button type="button" onClick={() => void loadConfig()} className="underline font-bold cursor-pointer">
-            Retry
-          </button>
-        </div>
-      )}
-
-      {/* Main Two-Column Studio Workspace */}
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)] gap-6 items-start">
-        {/* Left Column: Prompt, Enhancement, Style & Controls */}
-        <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5">
-          {/* Mode Switch */}
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-              <button
-                type="button"
-                data-testid="image-studio-mode-generate"
-                onClick={() => setMode('generate')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  mode === 'generate'
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Create Image
-              </button>
-              <button
-                type="button"
-                data-testid="image-studio-mode-edit"
-                onClick={() => setMode('edit')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  mode === 'edit'
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Edit Reference Image
-              </button>
-            </div>
-
-            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={autoEnhance}
-                onChange={(e) => setAutoEnhance(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-              />
-              <span>Auto-Enhance Prompt</span>
-            </label>
-          </div>
-
-          {/* Reference Upload Panel when in Edit Mode */}
-          {mode === 'edit' && (
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-300 dark:border-slate-700 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
-                    Reference Image for Editing
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Upload a PNG, JPG, or WEBP image (max 8 MB) or pick one from My Creations below.
-                  </p>
-                </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/jpg,image/webp"
-                  className="hidden"
-                  onChange={handleReferenceUpload}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{referenceImageUrl ? 'Replace Image' : 'Upload Image'}</span>
-                </button>
+        {generatorEngine === 'cloud_gemini' &&
+          aiStatus &&
+          (!aiStatus.keyConfigured || aiStatus.services?.image?.tierBlocked || aiStatus.services?.image?.requiresPaidTier) && (
+            <div
+              data-testid="image-cloud-tier-disclosure"
+              className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 flex flex-wrap items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <p className="text-amber-900 dark:text-amber-100 font-medium">
+                  Cloud raster image generation (<code className="font-mono font-bold">gemini-3.1-flash-lite-image</code>) requires a billing-enabled Google Cloud project. Use Free Visual Studio for zero-cost diagrams &amp; PNG/JPG exports.
+                </p>
               </div>
-
-              {referenceImageUrl && (
-                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                  <img
-                    src={referenceImageUrl}
-                    alt="Reference preview"
-                    className="w-16 h-16 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
-                      {referenceFileName || 'Selected reference image'}
-                    </p>
-                    <div className="flex flex-wrap gap-1.5 mt-1.5">
-                      {IMAGE_EDIT_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => setPrompt(preset.instruction)}
-                          className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold hover:bg-indigo-100 cursor-pointer"
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Clear reference image"
-                    onClick={() => {
-                      setReferenceImageUrl(null);
-                      setReferenceFileName(null);
-                    }}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setGeneratorEngine('free_visual');
+                  setGenError(null);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0 cursor-pointer"
+              >
+                Use Free Visual Studio
+              </button>
             </div>
           )}
 
-          {/* Prompt Box + Smart Prompt Enhancement */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] gap-6 items-start">
+          {/* Prompt & Controls */}
+          <div className="space-y-4">
+            <div className="space-y-1.5">
               <label
-                htmlFor="image-studio-prompt"
-                className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                htmlFor="gemini-image-prompt"
+                className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block"
               >
-                {mode === 'edit' ? 'Describe Your Edit Instruction (Hindi or English)' : 'Describe Your Image (Hindi or English)'}
+                Image Prompt
               </label>
-              {isHindiInput && (
-                <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
-                  Hindi Prompt Detected
-                </span>
-              )}
+              <textarea
+                id="gemini-image-prompt"
+                data-testid="image-pro-prompt-input"
+                rows={3}
+                value={genPrompt}
+                onChange={(e) => setGenPrompt(e.target.value)}
+                placeholder="Describe an educational diagram, 3D atom model, historical scene, or illustration..."
+                className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:border-indigo-500 resize-none"
+              />
             </div>
 
-            <textarea
-              id="image-studio-prompt"
-              data-testid="image-studio-prompt-input"
-              rows={3}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder={
-                mode === 'edit'
-                  ? 'e.g. Change background to golden hour mountain sunset while keeping portrait lighting natural'
-                  : 'e.g. Photorealistic wooden study desk by a rainy window, warm desk lamp, open physics notebook'
-              }
-              className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:border-indigo-500 resize-y"
-            />
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {QUICK_SAMPLE_PROMPTS.slice(0, 2).map((sample, sIdx) => (
-                  <button
-                    key={sIdx}
-                    type="button"
-                    onClick={() => setPrompt(sample)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate max-w-[230px] cursor-pointer"
-                  >
-                    {sample}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                data-testid="image-studio-enhance-btn"
-                disabled={enhancing || !prompt.trim()}
-                onClick={() => void handleEnhancePrompt()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-200 text-xs font-bold hover:bg-purple-100 disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                <Wand2 className={`w-3.5 h-3.5 ${enhancing ? 'animate-spin' : ''}`} />
-                <span>{enhancing ? 'Enhancing...' : 'Enhance Prompt'}</span>
-              </button>
-            </div>
-
-            {enhancedPreview && (
-              <div
-                data-testid="image-studio-enhanced-box"
-                className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-extrabold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>
-                      {enhancedByAi ? 'AI-Enhanced Studio Prompt' : 'Smart Structured Prompt'}
-                    </span>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPrompt(enhancedPreview)}
-                      className="text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:underline cursor-pointer"
-                    >
-                      Apply to Input
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyText(enhancedPreview, 'enhanced')}
-                      className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                    >
-                      {copiedKey === 'enhanced' ? 'Copied' : 'Copy'}
-                    </button>
-                  </div>
-                </div>
-                <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
-                  {enhancedPreview}
-                </p>
-              </div>
+            {uploadedDataUrl && (
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={useUploadedAsReference}
+                  onChange={(e) => setUseUploadedAsReference(e.target.checked)}
+                  className="rounded accent-indigo-600"
+                />
+                <span>Use uploaded canvas image ({uploadedFileName || 'photo'}) as visual edit reference</span>
+              </label>
             )}
-          </div>
 
-          {/* 12 Visual Styles Grid */}
-          <div className="space-y-2">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-              Visual Style (12 Presets)
-            </span>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {IMAGE_STUDIO_STYLES.map((st) => {
-                const selected = style === st.id;
-                return (
+            {/* Styles */}
+            <div className="space-y-1.5">
+              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block">
+                Art &amp; Visual Style
+              </span>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {GEMINI_IMAGE_STYLES_UI.map((st) => (
                   <button
                     key={st.id}
                     type="button"
                     data-testid={`image-style-${st.id}`}
-                    onClick={() => setStyle(st.id)}
-                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                      selected
-                        ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-indigo-400'
+                    onClick={() => setGenStyle(st.id)}
+                    className={`px-3 py-2 rounded-xl text-left border transition-all cursor-pointer ${
+                      genStyle === st.id
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
                     }`}
                   >
-                    <p className="text-xs font-extrabold truncate">{st.label}</p>
-                    <p
-                      className={`text-[10px] truncate mt-0.5 ${
-                        selected ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      {st.subtitle}
+                    <p className="text-xs font-extrabold">{st.label}</p>
+                    <p className={`text-[10px] truncate ${genStyle === st.id ? 'text-indigo-100' : 'text-slate-400'}`}>
+                      {st.hint}
                     </p>
                   </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Aspect Ratio, Quality & Variations (Strictly Provider-Supported) */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-            <div>
-              <span className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1.5">
-                Aspect Ratio
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {allowedAspectRatios.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => setAspectRatio(r.id)}
-                    title={r.hint}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                      aspectRatio === r.id
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200'
-                    }`}
-                  >
-                    {r.label}
-                  </button>
                 ))}
               </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="image-quality-select"
-                className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1.5"
-              >
-                Quality Preset
-              </label>
-              <select
-                id="image-quality-select"
-                value={quality}
-                onChange={(e) => setQuality(e.target.value)}
-                className="w-full p-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none"
-              >
-                {activeProvider.supportedQualities.map((q) => (
-                  <option key={q.id} value={q.id}>
-                    {q.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Aspect Ratio & Quality */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5">
+                  Aspect Ratio
+                </span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['1:1', '16:9', '9:16', '4:3'] as const).map((ar) => (
+                    <button
+                      key={ar}
+                      type="button"
+                      data-testid={`image-aspect-${ar}`}
+                      onClick={() => setGenAspectRatio(ar)}
+                      className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                        genAspectRatio === ar
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {ar}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-            <div>
-              <span className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1.5">
-                Variations
-              </span>
-              <div className="flex items-center gap-1.5">
-                {allowedVariations.map((count) => (
-                  <button
-                    key={count}
-                    type="button"
-                    onClick={() => setVariations(count)}
-                    className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                      variations === count
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    {count}x
-                  </button>
-                ))}
+              <div>
+                <label
+                  htmlFor="gemini-image-quality"
+                  className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5"
+                >
+                  Output Quality
+                </label>
+                <select
+                  id="gemini-image-quality"
+                  data-testid="image-quality-select"
+                  value={genQuality}
+                  onChange={(e) => setGenQuality(e.target.value as ImageStudioQualityOption)}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-white outline-none"
+                >
+                  <option value="standard">Standard (Fast Flash Image)</option>
+                  <option value="high">High Detail (Balanced)</option>
+                  <option value="ultra">Ultra 2K (Nano Banana 2.1)</option>
+                </select>
               </div>
             </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                data-testid="image-pro-generate-btn"
+                disabled={genLoading}
+                onClick={() => void handleGenerateGeminiImage()}
+                className="flex-1 min-w-[190px] py-3 px-5 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:opacity-95 text-white text-xs sm:text-sm font-extrabold shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {genLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                <span>
+                  {genLoading
+                    ? 'Generating Visual...'
+                    : generatorEngine === 'free_visual'
+                      ? 'Generate Free Visual'
+                      : 'Generate with Cloud Gemini'}
+                </span>
+              </button>
+              {generatedResult && (
+                <button
+                  type="button"
+                  disabled={genLoading}
+                  onClick={() => void handleGenerateGeminiImage()}
+                  className="px-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Regenerate</span>
+                </button>
+              )}
+            </div>
+
+            {genNotice && (
+              <div
+                data-testid="gemini-image-notice"
+                className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-2"
+              >
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{genNotice}</span>
+              </div>
+            )}
+
+            {genError && (
+              <div
+                role="alert"
+                data-testid="gemini-image-error-alert"
+                className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-start gap-2 flex-1 min-w-[200px]">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{genError}</span>
+                </div>
+                {generatorEngine === 'cloud_gemini' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGeneratorEngine('free_visual');
+                      setGenError(null);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                  >
+                    Switch to Free Visual Studio
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
-          {jobError && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2">
-              <span>{jobError}</span>
-              <button type="button" onClick={() => setJobError(null)} className="p-0.5 cursor-pointer">
+          {/* Generated Result Preview */}
+          <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 min-h-[290px] flex flex-col justify-between gap-4">
+            {generatedResult && isValidImageDataUrl(generatedResult.imageDataUrl) ? (
+              <>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                  <div className="inline-flex items-center gap-1 bg-slate-900 rounded-lg p-1 border border-slate-800">
+                    {([1, 1.5, 2] as const).map((z) => (
+                      <button
+                        key={z}
+                        type="button"
+                        onClick={() => setGenZoom(z)}
+                        className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                          genZoom === z ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {z}x
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="image-pro-gen-fullscreen-btn"
+                    onClick={() => {
+                      setLightboxZoom(1);
+                      setLightboxImage({
+                        src: generatedResult.imageDataUrl,
+                        title: genPrompt || 'Generated Image',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 font-bold cursor-pointer"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>Full Screen</span>
+                  </button>
+                </div>
+                <div className="flex-1 flex items-center justify-center overflow-auto rounded-xl bg-black/40 p-2 min-h-[220px]">
+                  <img
+                    data-testid="gemini-generated-image"
+                    src={generatedResult.imageDataUrl}
+                    alt={genPrompt || 'Generated image'}
+                    style={{ transform: `scale(${genZoom})`, transformOrigin: 'center center' }}
+                    onError={() => {
+                      setGeneratedResult(null);
+                      setGenError('Generated image failed to decode in browser.');
+                    }}
+                    className="max-h-[340px] max-w-full object-contain rounded-xl transition-transform duration-200"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+                    <span className="font-bold text-indigo-300">
+                      {generatedResult.model} • {generatedResult.aspectRatio} • {generatedResult.style}
+                    </span>
+                    <span>{generatedResult.latencyMs}ms</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <button
+                      type="button"
+                      data-testid="image-pro-download-png-btn"
+                      onClick={() => void handleDownloadGenerated('png')}
+                      className="py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>PNG</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="image-pro-download-jpg-btn"
+                      onClick={() => void handleDownloadGenerated('jpg')}
+                      className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>JPG</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="image-pro-edit-in-canvas-btn"
+                      onClick={handleLoadGeneratedIntoCanvas}
+                      className="py-2 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingGenerated}
+                      onClick={() => void handleSaveGeneratedToGallery()}
+                      className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{savingGenerated ? 'Saving...' : 'Save'}</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center">
+                  <ImageIcon className="w-6 h-6" />
+                </div>
+                <p className="text-sm font-bold text-slate-200">Visual Preview</p>
+                <p className="text-xs text-slate-400 max-w-xs">
+                  Choose a style and aspect ratio, then click Generate Free Visual (no billing) to render and export PNG or JPG artwork.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Main Two-Column Studio Workspace */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] gap-6 items-start">
+        {/* Left Column: Image Upload, Filters & OCR */}
+        <div
+          id="canvas-photo-editor"
+          className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Upload className="w-4 h-4 text-indigo-600" />
+                <span>1. Upload Study Photo / Diagram</span>
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Supports PNG, JPG, and WEBP images up to 10 MB.
+              </p>
+            </div>
+            <input
+              ref={fileInputRef}
+              data-testid="image-pro-upload-input"
+              type="file"
+              accept="image/png,image/jpeg,image/jpg,image/webp"
+              className="hidden"
+              onChange={handleUploadImage}
+            />
+            <button
+              type="button"
+              data-testid="image-pro-upload-btn"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{uploadedDataUrl ? 'Replace Image' : 'Upload Image'}</span>
+            </button>
+          </div>
+
+          {uploadedDataUrl ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800 rounded-lg p-1 text-xs">
+                  {([1, 1.5, 2] as const).map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      data-testid={`image-pro-upload-zoom-${z}`}
+                      onClick={() => setUploadZoom(z)}
+                      className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                        uploadZoom === z ? 'bg-indigo-600 text-white' : 'text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {z}x
+                    </button>
+                  ))}
+                  {uploadZoom !== 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setUploadZoom(1)}
+                      className="px-2 py-0.5 rounded-md font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid="image-pro-upload-fullscreen-btn"
+                  onClick={() => {
+                    setLightboxZoom(1);
+                    setLightboxImage({
+                      src: uploadedDataUrl,
+                      title: studyCardCaption.trim() || uploadedFileName || 'Study Image',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Full Screen</span>
+                </button>
+              </div>
+              <div
+                data-testid="image-pro-preview-box"
+                className="rounded-2xl bg-slate-950 border border-slate-800 p-4 flex flex-col items-center justify-center overflow-auto min-h-[240px]"
+              >
+                <div
+                  className="overflow-hidden rounded-xl flex items-center justify-center max-w-full"
+                  style={
+                    cropAspect !== 'original'
+                      ? { aspectRatio: cropAspect.replace(':', ' / '), maxHeight: '340px' }
+                      : undefined
+                  }
+                >
+                  <img
+                    src={uploadedDataUrl}
+                    alt={uploadedFileName || 'Uploaded study image'}
+                    style={{
+                      filter: combinedCanvasFilterCss,
+                      transform: `rotate(${rotationDeg}deg) scale(${uploadZoom})`,
+                      transformOrigin: 'center center',
+                    }}
+                    className={`max-h-[340px] max-w-full rounded-xl transition-all ${
+                      cropAspect !== 'original' ? 'w-full h-full object-cover' : 'object-contain'
+                    }`}
+                  />
+                </div>
+                {studyCardCaption.trim() && (
+                  <p className="mt-3 px-3 py-1.5 rounded-lg bg-indigo-950/90 text-indigo-100 text-xs font-bold text-center">
+                    {studyCardCaption}
+                  </p>
+                )}
+              </div>
+
+              {/* Study-Card Canvas Controls */}
+              <div className="space-y-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Sliders className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>Canvas Crop, Clarity &amp; Study Card Tools</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRotationDeg((d) => (d + 270) % 360)}
+                      className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                      aria-label="Rotate left"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRotationDeg((d) => (d + 90) % 360)}
+                      className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                      aria-label="Rotate right"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Crop Aspect Selector */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 mr-1">
+                    <Crop className="w-3 h-3" />
+                    Crop:
+                  </span>
+                  {CANVAS_CROP_OPTIONS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      data-testid={`canvas-crop-${c.id}`}
+                      onClick={() => setCropAspect(c.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                        cropAspect === c.id
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {LOCAL_FILTERS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFilterId(f.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        filterId === f.id
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <div className="flex justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                      <span>Brightness</span>
+                      <span className="tabular-nums">{brightnessPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Brightness"
+                      min={60}
+                      max={160}
+                      value={brightnessPct}
+                      onChange={(e) => setBrightnessPct(Number(e.target.value))}
+                      className="w-full accent-indigo-600 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                      <span>Contrast</span>
+                      <span className="tabular-nums">{contrastPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Contrast"
+                      min={60}
+                      max={180}
+                      value={contrastPct}
+                      onChange={(e) => setContrastPct(Number(e.target.value))}
+                      className="w-full accent-indigo-600 cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  value={studyCardCaption}
+                  onChange={(e) => setStudyCardCaption(e.target.value)}
+                  placeholder="Optional Study Card Title / Formula Note overlay..."
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="image-pro-ocr-btn"
+                    onClick={() => void handleRunOcr()}
+                    disabled={ocrLoading}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {ocrLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ScanText className="w-4 h-4" />}
+                    <span>{ocrLoading ? 'Running Local OCR...' : 'Extract Question Text (OCR)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="canvas-export-png-btn"
+                    onClick={() => void handleDownloadEdited('png')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="canvas-export-jpg-btn"
+                    onClick={() => void handleDownloadEdited('jpg')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export JPG</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingGallery}
+                    onClick={() => void handleSaveToGallery()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{savingGallery ? 'Saving...' : 'Save Copy'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="w-full min-h-[220px] rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-400 bg-slate-50 dark:bg-slate-800/40 flex flex-col items-center justify-center p-6 text-center space-y-2 cursor-pointer"
+            >
+              <Upload className="w-8 h-8 text-indigo-500" />
+              <p className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                Click to Upload a Question Photo, Worksheet, or Diagram
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                Preview locally, apply Sharp Ink contrast filters for blurry textbook snapshots, extract OCR text, and solve with NEXORA Intelligence Engine.
+              </p>
+            </button>
+          )}
+
+          {statusError && (
+            <div
+              role="alert"
+              data-testid="image-pro-error"
+              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2"
+            >
+              <span>{statusError}</span>
+              <button type="button" onClick={() => setStatusError(null)} className="p-0.5 cursor-pointer">
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
-          {/* Action CTA Row */}
-          <div className="flex items-center gap-3 pt-1">
-            <button
-              type="button"
-              data-testid="image-studio-generate-btn"
-              disabled={isGenerating || !prompt.trim()}
-              onClick={() => void handleGenerateOrEdit()}
-              className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-indigo-500/20 disabled:opacity-50 cursor-pointer transition-all"
-            >
-              <Sparkles className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
-              <span>
-                {isGenerating
-                  ? jobStage
-                    ? IMAGE_JOB_STAGE_LABELS[jobStage]
-                    : 'Generating...'
-                  : mode === 'edit'
-                  ? 'Apply AI Image Edit'
-                  : 'Generate Image'}
-              </span>
-            </button>
-
-            {isGenerating && activeJobId && (
-              <button
-                type="button"
-                data-testid="image-studio-cancel-btn"
-                onClick={() => void handleCancelJob()}
-                className="inline-flex items-center gap-1.5 py-3 px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
-              >
-                <StopCircle className="w-4 h-4" />
-                <span>Cancel</span>
-              </button>
-            )}
-          </div>
+          {savedNotice && (
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-200 flex items-center gap-2">
+              <Check className="w-4 h-4" />
+              <span>{savedNotice}</span>
+            </div>
+          )}
         </div>
 
-        {/* Right Column: Live Stage Progress & Output Canvas */}
-        <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                Studio Output Canvas
-              </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Real-time pipeline stages &amp; high-resolution preview
-              </p>
+        {/* Right Column: Extracted OCR Solver + Local SVG STEM Diagram Renderer */}
+        <div className="space-y-6">
+          <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <ScanText className="w-4 h-4 text-emerald-600" />
+                  <span>2. Extracted Question / OCR Text</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {ocrConfidence !== null
+                    ? `Client OCR Confidence: ${ocrConfidence}%`
+                    : 'Run OCR on an uploaded photo or paste text to solve directly'}
+                </p>
+              </div>
+              {ocrText && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyText(ocrText, 'ocr')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+                >
+                  {copiedKey === 'ocr' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedKey === 'ocr' ? 'Copied' : 'Copy'}</span>
+                </button>
+              )}
             </div>
-            {savedNotice && (
-              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                <Check className="w-3.5 h-3.5" />
-                {savedNotice}
-              </span>
-            )}
+
+            <textarea
+              rows={4}
+              data-testid="image-pro-ocr-textarea"
+              value={ocrText}
+              onChange={(e) => setOcrText(e.target.value)}
+              placeholder="Extracted OCR text will appear here (or type/edit a question manually to solve it)..."
+              className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+            />
+
+            <button
+              type="button"
+              data-testid="image-pro-send-tutor-btn"
+              onClick={handleSendOcrToTutor}
+              disabled={!ocrText.trim()}
+              className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-extrabold shadow-md disabled:opacity-50 cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+              <span>Solve / Send to NEXORA AI Tutor</span>
+            </button>
           </div>
 
-          {/* Honest Real Stage Timeline (Zero fake percentage progress) */}
-          {(isGenerating || (jobStage && jobStage !== 'completed')) && (
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
-              <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                Generation Pipeline
-              </p>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {ORDERED_STAGES.map((st, idx) => {
-                  const activeIdx = jobStage ? ORDERED_STAGES.indexOf(jobStage) : -1;
-                  const done = activeIdx > idx;
-                  const active = activeIdx === idx && isGenerating;
-                  return (
-                    <div
-                      key={st}
-                      className={`p-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 ${
-                        active
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : done
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                          : 'bg-white dark:bg-slate-900 text-slate-400 border-slate-200 dark:border-slate-800'
-                      }`}
-                    >
-                      {done ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      ) : (
-                        <Clock className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      <span className="truncate">{IMAGE_JOB_STAGE_LABELS[st]}</span>
-                    </div>
-                  );
-                })}
+          {/* Offline Labeled STEM SVG Diagram Preview */}
+          <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Local Labeled STEM Diagrams (SVG)
+              </h2>
+              <div className="flex flex-wrap gap-1.5">
+                {['Plant Cell', 'Animal Cell', 'Human Heart', 'Nephron', 'Mitochondria', 'Neuron'].map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => handleRenderLocalStemDiagram(t)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                      diagramTopic === t
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
               </div>
             </div>
-          )}
-
-          {/* Output Canvas */}
-          {generatedResults.length === 0 ? (
-            <div className="min-h-[320px] rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-dashed border-slate-300 dark:border-slate-700 flex flex-col items-center justify-center p-6 text-center space-y-3">
-              <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-                <ImageIcon className="w-7 h-7" />
-              </div>
-              <div className="max-w-sm space-y-1">
-                <p className="text-sm font-extrabold text-slate-800 dark:text-slate-200">
-                  {studioConfig?.ready
-                    ? 'Ready to Generate Real AI Artwork'
-                    : 'Waiting for Active Image Provider'}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  {studioConfig?.ready
-                    ? 'Enter your scene or concept on the left, optionally enhance your prompt, and click Generate Image.'
-                    : 'Configure a free HF_TOKEN (FLUX.1-schnell) or optional paid image provider in server Secrets to render high-resolution AI images here.'}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div
-              className={`grid gap-4 ${
-                generatedResults.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
-              }`}
-            >
-              {generatedResults.map((img, idx) => (
+            {localSvgPreview && (
+              <div className="rounded-2xl bg-slate-950 border border-slate-800 p-3 space-y-2">
+                <p className="text-xs font-bold text-white text-center">{localSvgPreview.title}</p>
                 <div
-                  key={idx}
-                  className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 space-y-2.5 p-3"
-                >
-                  <img
-                    src={img.dataUrl}
-                    alt={lastCompletedMeta?.prompt || 'Generated artwork'}
-                    className="w-full max-h-[420px] object-contain rounded-xl bg-slate-900/5"
-                  />
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadUrl(img.dataUrl, 'naroxa-studio')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleEditFromImage(img.dataUrl, `generated-${idx + 1}.png`)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
-                      >
-                        <Wand2 className="w-3.5 h-3.5" />
-                        <span>Edit</span>
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={savingId === idx}
-                      onClick={() => void handleManualSaveCreation(img, idx)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>{savingId === idx ? 'Saving...' : 'Save Copy'}</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+                  className="w-full overflow-x-auto flex justify-center"
+                  dangerouslySetInnerHTML={{ __html: localSvgPreview.svg }}
+                />
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1156,12 +1568,12 @@ export const ImageStudioView: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-              My Creations ({creations.length})
+              My Creations ({(creations ?? []).length})
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isAuthenticated
-                ? 'Your saved AI image creations synced privately in Cloud Firestore & Firebase Storage.'
-                : 'Sign in with Google to save and manage your generated creations across devices.'}
+                ? 'Your saved study cards and image creations synced privately in Cloud Firestore.'
+                : 'Sign in with Google to save and manage your study cards across devices.'}
             </p>
           </div>
           {!isAuthenticated && (
@@ -1175,13 +1587,15 @@ export const ImageStudioView: React.FC = () => {
           )}
         </div>
 
-        {creations.length === 0 ? (
+        {(creations ?? []).length === 0 ? (
           <div className="p-6 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 text-center text-xs text-slate-500">
-            No saved image creations yet.
+            No saved study cards yet. Upload an image above and click Save Copy to store it here.
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {creations.map((item) => (
+            {(creations ?? [])
+              .filter((item) => typeof item?.imageUrl === 'string' && item.imageUrl.trim().length > 0)
+              .map((item) => (
               <div
                 key={item.id}
                 className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 overflow-hidden flex flex-col justify-between"
@@ -1193,7 +1607,7 @@ export const ImageStudioView: React.FC = () => {
                 >
                   <img
                     src={item.imageUrl}
-                    alt={item.prompt}
+                    alt={item.prompt || 'Saved image creation'}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                   <span className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-900/70 text-white opacity-0 group-hover:opacity-100 transition-opacity">
@@ -1202,25 +1616,24 @@ export const ImageStudioView: React.FC = () => {
                 </button>
                 <div className="p-3 space-y-2">
                   <p className="text-xs font-bold text-slate-900 dark:text-slate-100 line-clamp-2">
-                    {item.prompt}
+                    {item.prompt || 'Saved Artwork'}
                   </p>
-                  <div className="flex items-center justify-between text-[10px] text-slate-500">
-                    <span className="uppercase font-bold">{item.style.replace('_', ' ')}</span>
-                    <span>{item.aspectRatio}</span>
-                  </div>
                   <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
                     <button
                       type="button"
-                      onClick={() => handleReusePrompt(item)}
+                      onClick={() => {
+                        setUploadedDataUrl(item.imageUrl);
+                        setUploadedFileName(item.prompt || 'Saved Artwork');
+                      }}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
-                      <span>Reuse</span>
+                      <span>Load</span>
                     </button>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => handleDownloadUrl(item.imageUrl, 'naroxa-creation')}
+                        onClick={() => handleDownloadUrl(item.imageUrl, 'nexora-creation')}
                         aria-label="Download creation"
                         className="p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 cursor-pointer"
                       >
@@ -1243,7 +1656,6 @@ export const ImageStudioView: React.FC = () => {
         )}
       </section>
 
-      {/* Fullscreen Creation Preview Modal */}
       {previewModalItem && (
         <div
           onClick={() => setPreviewModalItem(null)}
@@ -1254,14 +1666,9 @@ export const ImageStudioView: React.FC = () => {
             className="w-full max-w-3xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
           >
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
-              <div className="min-w-0">
-                <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                  {previewModalItem.prompt}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {previewModalItem.style.replace('_', ' ')} • {previewModalItem.aspectRatio} • {previewModalItem.model}
-                </p>
-              </div>
+              <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                {previewModalItem.prompt}
+              </p>
               <button
                 type="button"
                 aria-label="Close preview"
@@ -1278,44 +1685,94 @@ export const ImageStudioView: React.FC = () => {
                 className="max-h-[60vh] max-w-full object-contain rounded-xl"
               />
             </div>
-            <div className="p-4 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleReusePrompt(previewModalItem)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reuse Prompt</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleEditFromImage(previewModalItem.imageUrl, `${previewModalItem.id}.png`)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Wand2 className="w-3.5 h-3.5" />
-                  <span>Edit This Image</span>
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleDownloadUrl(previewModalItem.imageUrl, 'naroxa-creation')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteCreation(previewModalItem)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete</span>
-                </button>
-              </div>
+            <div className="p-4 flex justify-end gap-2 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => handleDownloadUrl(previewModalItem.imageUrl, 'nexora-creation')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteCreation(previewModalItem)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Lightbox Viewer with Interactive Zoom */}
+      {lightboxImage && (
+        <div
+          data-testid="image-pro-fullscreen-modal"
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-[70] bg-slate-950/95 backdrop-blur-md flex flex-col"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3.5 border-b border-slate-800 bg-slate-950"
+          >
+            <p className="text-xs sm:text-sm font-bold text-white truncate max-w-md">
+              {lightboxImage.title}
+            </p>
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center gap-1 bg-slate-900 rounded-lg p-1 border border-slate-800 text-xs">
+                {([1, 1.5, 2] as const).map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    onClick={() => setLightboxZoom(z)}
+                    className={`px-2.5 py-1 rounded-md font-bold cursor-pointer ${
+                      lightboxZoom === z ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {z}x
+                  </button>
+                ))}
+                {lightboxZoom !== 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxZoom(1)}
+                    className="px-2 py-1 rounded-md font-bold text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleDownloadUrl(lightboxImage.src, 'nexora-image')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Close fullscreen viewer"
+                onClick={() => setLightboxImage(null)}
+                className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex-1 overflow-auto flex items-center justify-center p-6"
+          >
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.title}
+              style={{ transform: `scale(${lightboxZoom})`, transformOrigin: 'center center' }}
+              className="max-h-[82vh] max-w-full object-contain rounded-xl transition-transform duration-200 shadow-2xl"
+            />
           </div>
         </div>
       )}

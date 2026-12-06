@@ -1,0 +1,22 @@
+{
+	"appId": "com.nexora.ai",
+	"appName": "NEXORA AI",
+	"webDir": "dist",
+	"backgroundColor": "#0B132B",
+	"server": {
+		"androidScheme": "https",
+		"allowNavigation": [
+			"gen-lang-client-0249649312.firebaseapp.com",
+			"accounts.google.com",
+			"*.googleapis.com",
+			"*.firebaseio.com",
+			"*.run.app"
+		]
+	},
+	"android": {
+		"backgroundColor": "#0B132B",
+		"allowMixedContent": false,
+		"captureInput": true,
+		"webContentsDebuggingEnabled": false
+	}
+}

@@ -64,3 +64,39 @@ test('computeSubsystemHealthSummaries marks degraded backend and offline firesto
   assert.equal(byId.firestore.tone, 'degraded');
   assert.equal(byId.openai.tone, 'degraded');
 });
+
+test('computeSubsystemHealthSummaries marks AI subsystems as Coming Soon in Phase 1', () => {
+  const cards = computeSubsystemHealthSummaries({
+    loading: false,
+    backendReachable: true,
+    firestoreConnected: true,
+    firebaseConfigured: true,
+    adminAuthenticated: true,
+    aiDisabledPhase1: true,
+  });
+
+  const byId = Object.fromEntries(cards.map((c) => [c.id, c]));
+  assert.equal(byId.backend.tone, 'healthy');
+  assert.equal(byId.firestore.tone, 'healthy');
+  assert.equal(byId.auth.tone, 'healthy');
+  assert.equal(byId.openai.statusLabel, 'Coming Soon (Phase 2)');
+  assert.equal(byId.image_studio.statusLabel, 'Coming Soon (Phase 2)');
+  assert.equal(byId.video_queue.statusLabel, 'Coming Soon (Phase 2)');
+});
+
+test('computeSubsystemHealthSummaries marks offline-first NEXORA Intelligence Engine as healthy', () => {
+  const cards = computeSubsystemHealthSummaries({
+    loading: false,
+    backendReachable: true,
+    firestoreConnected: true,
+    firebaseConfigured: true,
+    adminAuthenticated: true,
+    offlineIntelligenceActive: true,
+  });
+
+  const byId = Object.fromEntries(cards.map((c) => [c.id, c]));
+  assert.equal(byId.backend.tone, 'healthy');
+  assert.equal(byId.openai.tone, 'healthy');
+  assert.equal(byId.openai.statusLabel, 'Active (Offline-First)');
+  assert.equal(byId.image_studio.tone, 'healthy');
+});

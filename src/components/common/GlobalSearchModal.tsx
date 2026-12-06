@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Search, X, BookOpen, Atom, HelpCircle, FileText, Video, ArrowRight, Image as ImageIcon, Cpu, Dna } from 'lucide-react';
+import { Search, X, BookOpen, Atom, HelpCircle, FileText, Video, ArrowRight, Image as ImageIcon, Cpu, Dna, Presentation } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { CHAPTERS_DATA, SUBJECTS } from '../../data/mockData';
 
@@ -219,6 +219,24 @@ export const GlobalSearchModal: React.FC = () => {
         icon: Dna,
         action: () => {
           setActiveView('biolab');
+          setIsSearchOpen(false);
+        },
+      });
+    }
+
+    // Google Slides Studio
+    if (
+      'google slides presentation deck drive workspace'.includes(q) ||
+      'slides'.includes(q)
+    ) {
+      results.push({
+        id: 'tool-google-slides-studio',
+        title: 'Google Slides Studio',
+        category: 'Google Workspace Integration',
+        subtitle: 'Create study presentations, browse Drive slide decks, and edit slides',
+        icon: Presentation,
+        action: () => {
+          setActiveView('googleslides');
           setIsSearchOpen(false);
         },
       });

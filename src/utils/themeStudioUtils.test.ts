@@ -10,8 +10,9 @@ import {
   THEME_COLLECTIONS,
 } from './themeStudioUtils';
 
-test('THEME_COLLECTIONS exposes all 8 required named collections with distinct valid configs', () => {
+test('THEME_COLLECTIONS exposes Midnight Aurora and all curated collections with distinct valid configs', () => {
   const expectedIds = [
+    'midnight_aurora',
     'cyber_neon',
     'midnight_galaxy',
     'ocean_blue',
@@ -21,7 +22,7 @@ test('THEME_COLLECTIONS exposes all 8 required named collections with distinct v
     'sunset_orange',
     'amoled_black',
   ];
-  assert.equal(THEME_COLLECTIONS.length, 8);
+  assert.equal(THEME_COLLECTIONS.length, expectedIds.length);
   const actualIds = THEME_COLLECTIONS.map((c) => c.id);
   assert.deepEqual(actualIds, expectedIds);
 
@@ -35,10 +36,10 @@ test('THEME_COLLECTIONS exposes all 8 required named collections with distinct v
   }
 });
 
-test('sanitizeThemeStudioConfig safely falls back on corrupted or untrusted theme fields', () => {
+test('sanitizeThemeStudioConfig safely falls back on corrupted or removed theme fields', () => {
   const sanitized = sanitizeThemeStudioConfig({
     presetId: 'hacked_preset',
-    contrastMode: 'invalid',
+    contrastMode: 'academic',
     backgroundStyle: 'unknown',
     iconPack: 'weird',
     iconShape: 'triangle',
@@ -70,7 +71,7 @@ test('per-user theme storage keys strictly isolate users from guest and other ac
   assert.equal(userAKey, 'nexora_theme_studio_uid_student_alpha_123');
 });
 
-test('themePreference and themeStudio stay bi-directionally consistent across Light, Dark, Aurora, and AMOLED', () => {
+test('themePreference and themeStudio stay bi-directionally consistent across Light, Dark, Midnight Aurora, and AMOLED', () => {
   const amoled = buildPresetThemeStudio('amoled_black');
   assert.equal(amoled.contrastMode, 'amoled');
   assert.equal(deriveThemePreferenceFromStudio(amoled), 'dark');
@@ -78,11 +79,18 @@ test('themePreference and themeStudio stay bi-directionally consistent across Li
   const minimal = buildPresetThemeStudio('minimal_white');
   assert.equal(deriveThemePreferenceFromStudio(minimal), 'light');
 
-  const galaxy = buildPresetThemeStudio('midnight_galaxy');
-  assert.equal(deriveThemePreferenceFromStudio(galaxy), 'aurora');
+  const midnightAurora = buildPresetThemeStudio('midnight_aurora');
+  assert.equal(midnightAurora.contrastMode, 'dark');
+  assert.equal(midnightAurora.backgroundStyle, 'aurora_mesh');
+  assert.equal(midnightAurora.accentColor, 'purple');
+  assert.equal(deriveThemePreferenceFromStudio(midnightAurora), 'midnight_aurora');
 
   const fromDarkPref = deriveThemeStudioFromPreference('dark');
   assert.equal(fromDarkPref.contrastMode, 'dark');
-  const fromAuroraPref = deriveThemeStudioFromPreference('aurora');
-  assert.equal(fromAuroraPref.presetId, 'midnight_galaxy');
+  const fromAuroraPref = deriveThemeStudioFromPreference('midnight_aurora');
+  assert.equal(fromAuroraPref.presetId, 'midnight_aurora');
+
+  const legacyAcademic = deriveThemeStudioFromPreference('academic');
+  assert.equal(legacyAcademic.contrastMode, 'light');
+  assert.equal(deriveThemePreferenceFromStudio(legacyAcademic), 'light');
 });

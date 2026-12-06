@@ -81,4 +81,19 @@ describe('gamingRewards (Server-Verified XP & Coin Calculation)', () => {
     assert.equal(missions.length, 3);
     assert.ok(missions.every((m) => m.id.includes('2026-11-23') && m.rewardCoins > 0));
   });
+
+  it('computes bounded XP and Coins for Tic-Tac-Toe, Snake & Ladder, Puzzle, Memory, and Math Challenge', () => {
+    for (const g of ['tictactoe', 'snakeladder', 'puzzle', 'memory', 'math_challenge'] as const) {
+      const reward = computeServerSideGameReward({
+        game: g,
+        difficulty: 'hard',
+        won: true,
+        score: 90,
+        durationSec: 45,
+      });
+      assert.equal(reward.game, g);
+      assert.ok(reward.xpEarned >= 20 && reward.xpEarned <= 75);
+      assert.ok(reward.coinsEarned >= 25 && reward.coinsEarned <= 95);
+    }
+  });
 });

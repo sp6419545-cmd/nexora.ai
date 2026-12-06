@@ -5,67 +5,70 @@ import {
   AlertCircle,
   Loader2,
   RefreshCw,
+  Image as ImageIcon,
+  Video,
 } from 'lucide-react';
+import { fetchGeminiAiStatus } from '../../services/geminiAiService';
 import {
-  fetchPublicOpenAiHealthStatus,
   subscribeGlobalIntegrationSettings,
-  type PublicOpenAiHealthResult,
 } from '../../services/googleIntegrationService';
-import { GlobalIntegrationSetting, GoogleServiceId } from '../../types';
+import {
+  GeminiAiStatusResponse,
+  GlobalIntegrationSetting,
+  GoogleServiceId,
+} from '../../types';
 
 export const SettingsGoogleHubSection: React.FC = () => {
   const [globalSettings, setGlobalSettings] = useState<
     Partial<Record<GoogleServiceId, GlobalIntegrationSetting>>
   >({});
-  const [health, setHealth] = useState<PublicOpenAiHealthResult | null>(null);
+  const [statusData, setStatusData] = useState<GeminiAiStatusResponse | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
 
-  useEffect(() => {
-    const unsubGlobal = subscribeGlobalIntegrationSettings(setGlobalSettings);
-    let cancelled = false;
-    void fetchPublicOpenAiHealthStatus().then((h) => {
-      if (!cancelled) setHealth(h);
-    });
-    return () => {
-      cancelled = true;
-      unsubGlobal();
-    };
-  }, []);
-
-  const aiDisabledByAdmin = globalSettings.openai?.enabled === false;
-  const anyAiReady = Boolean(health?.multiAiConfigured);
-
-  const handleRefreshHealth = async () => {
+  const loadStatus = async () => {
     setCheckingHealth(true);
     try {
-      const h = await fetchPublicOpenAiHealthStatus({ force: true });
-      setHealth(h);
+      const s = await fetchGeminiAiStatus();
+      setStatusData(s);
+    } catch {
+      // Keep prior status cleanly
     } finally {
       setCheckingHealth(false);
     }
   };
 
-  const providerCards = [
+  useEffect(() => {
+    const unsubGlobal = subscribeGlobalIntegrationSettings(setGlobalSettings);
+    void loadStatus();
+    return () => {
+      unsubGlobal();
+    };
+  }, []);
+
+  const serviceRows = [
     {
-      id: 'gemini',
-      name: 'Google Gemini (Free Tier)',
-      detail: 'gemini-4-hydrogen • gemini-3.1-flash-lite • TTS WAV',
-      ready: Boolean(health?.geminiConfigured),
-      tier: 'Free Tier',
+      id: 'gemini_tutor' as GoogleServiceId,
+      key: 'tutor' as const,
+      title: 'Gemini AI Tutor',
+      subtitle: 'Class 8–12 ICSE / CBSE / JEE step-by-step tutor & multimodal notes',
+      icon: Sparkles,
+      accent: 'from-indigo-600 to-cyan-600',
     },
     {
-      id: 'huggingface',
-      name: 'Hugging Face Router (Free Tier)',
-      detail: 'Qwen2.5-72B Chat + FLUX.1-schnell Image Studio',
-      ready: Boolean(health?.huggingFaceConfigured),
-      tier: 'Free Tier',
+      id: 'gemini_image' as GoogleServiceId,
+      key: 'image' as const,
+      title: 'Gemini AI Image Pro',
+      subtitle: 'Text-to-Image generation & reference editing + local Canvas OCR',
+      icon: ImageIcon,
+      accent: 'from-purple-600 to-pink-600',
     },
     {
-      id: 'openai',
-      name: 'OpenAI Responses API',
-      detail: 'Optional tertiary failover (gpt-4.1-mini / gpt-image-1)',
-      ready: Boolean(health?.openaiConfigured),
-      tier: 'Optional Paid',
+      id: 'gemini_video' as GoogleServiceId,
+      key: 'video' as const,
+      title: 'Gemini AI Video Studio',
+      subtitle: 'Gemini Omni 1.2 Flash text/image-to-video Interactions API',
+      icon: Video,
+      accent: 'from-blue-600 to-indigo-600',
     },
   ];
 
@@ -78,16 +81,16 @@ export const SettingsGoogleHubSection: React.FC = () => {
         <div>
           <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            <span>Multi-AI Engine Hub</span>
+            <span>Google Gemini AI Services &amp; Backend Status</span>
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Free-tier-first AI architecture powering NEXORA Tutor, Bio Lab, Workspace, Image Studio, and Audio Speech.
+            Official server-side Gemini API integration (GEMINI_API_KEY stored securely on backend; never exposed to browser).
           </p>
         </div>
 
         <button
           type="button"
-          onClick={() => void handleRefreshHealth()}
+          onClick={() => void loadStatus()}
           disabled={checkingHealth}
           className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-60 min-h-[36px]"
         >
@@ -96,83 +99,81 @@ export const SettingsGoogleHubSection: React.FC = () => {
           ) : (
             <RefreshCw className="w-3.5 h-3.5" />
           )}
-          <span>Check Health</span>
+          <span>Check Status</span>
         </button>
       </div>
 
-      <div
-        data-testid="openai-hub-card"
-        className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-      >
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-indigo-600 text-white flex items-center justify-center shrink-0">
-            <Sparkles className="w-4 h-4" />
-          </div>
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
-                NEXORA Multi-AI Orchestrator
-              </p>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  aiDisabledByAdmin
-                    ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                    : anyAiReady
-                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                }`}
-              >
-                {aiDisabledByAdmin ? (
-                  'Disabled'
-                ) : anyAiReady ? (
-                  <>
-                    <CheckCircle2 className="w-3 h-3" />
-                    Connected
-                  </>
-                ) : health === null ? (
-                  'Checking...'
-                ) : (
-                  <>
-                    <AlertCircle className="w-3 h-3" />
-                    Keys Pending (Local STEM Ready)
-                  </>
-                )}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {health?.activeModel && anyAiReady
-                ? `Active: ${health.activeProviderLabel} (${health.activeModel}) • Local Math & Chemistry solvers always active`
-                : 'Local Math & Chemistry solvers active • Add free GEMINI_API_KEY or HF_TOKEN in Secrets for cloud AI'}
-            </p>
-          </div>
+      {statusData && !statusData.keyConfigured && (
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+          <span>
+            Server <code>GEMINI_API_KEY</code> is currently unset. Local offline Book Intelligence, STEM solvers, Canvas OCR, and saved studios continue working without interruption.
+          </span>
         </div>
-      </div>
+      )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-        {providerCards.map((p) => (
-          <div
-            key={p.id}
-            className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold text-slate-900 dark:text-slate-100 truncate">
-                {p.name}
-              </span>
-              <span
-                className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
-                  p.ready
-                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    : p.tier === 'Free Tier'
-                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                    : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                }`}
-              >
-                {p.ready ? 'Ready' : p.tier}
-              </span>
+      <div className="space-y-2.5">
+        {serviceRows.map((row) => {
+          const Icon = row.icon;
+          const svc = statusData?.services?.[row.key];
+          const fsDisabled = globalSettings[row.id]?.enabled === false;
+          const isReady = !fsDisabled && svc?.status === 'ready';
+          const isPaused = fsDisabled || svc?.status === 'disabled';
+
+          return (
+            <div
+              key={row.id}
+              data-testid={`settings-gemini-card-${row.key}`}
+              className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl bg-gradient-to-tr ${row.accent} text-white flex items-center justify-center shrink-0`}
+                >
+                  <Icon className="w-4 h-4" />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                      {row.title}
+                    </p>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                      {svc?.model || 'Gemini'}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        isPaused
+                          ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          : isReady
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                      }`}
+                    >
+                      {statusData === null ? (
+                        'Checking...'
+                      ) : isPaused ? (
+                        'Paused by Admin'
+                      ) : isReady ? (
+                        <>
+                          <CheckCircle2 className="w-3 h-3" />
+                          Ready
+                        </>
+                      ) : (
+                        <>
+                          <AlertCircle className="w-3 h-3" />
+                          {svc?.status === 'error' ? 'Quota / Error' : 'Key Unset'}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {row.subtitle}
+                  </p>
+                </div>
+              </div>
             </div>
-            <p className="text-[10px] text-slate-500 dark:text-slate-400">{p.detail}</p>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );

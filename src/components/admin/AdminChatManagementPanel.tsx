@@ -358,7 +358,7 @@ export const AdminChatManagementPanel: React.FC<AdminChatManagementPanelProps> =
                 </tr>
               ) : (
                 filteredRooms.map((room) => {
-                  const participantNames = room.participantUids
+                  const participantNames = (room.participantUids || [])
                     .map((uid) => room.participantInfo?.[uid]?.name || uid.slice(0, 6))
                     .slice(0, 4);
                   const createdLabel = room.createdAtMs

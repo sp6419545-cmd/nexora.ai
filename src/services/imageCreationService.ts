@@ -19,6 +19,9 @@ import {
 import type { ImageCreationRecord } from '../types';
 
 function dataUrlToBlob(dataUrl: string): Blob {
+  if (typeof dataUrl !== 'string' || !dataUrl.includes(',')) {
+    throw new Error('Invalid image data format.');
+  }
   const parts = dataUrl.split(',');
   const mimeMatch = parts[0]?.match(/data:([^;]+);base64/i);
   const mimeType = mimeMatch?.[1] || 'image/png';
@@ -48,7 +51,9 @@ export function subscribeImageCreations(
       const items: ImageCreationRecord[] = [];
       snap.forEach((docSnap) => {
         const data = docSnap.data() as ImageCreationRecord;
-        items.push({ ...data, id: docSnap.id });
+        if (typeof data?.imageUrl === 'string' && data.imageUrl.trim().length > 0) {
+          items.push({ ...data, id: docSnap.id });
+        }
       });
       onUpdate(items);
     },
@@ -66,7 +71,10 @@ export async function saveImageCreation(
   const cleanId = (record.id || `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 128);
-  let resolvedUrl = record.imageUrl;
+  let resolvedUrl = typeof record?.imageUrl === 'string' ? record.imageUrl.trim() : '';
+  if (!resolvedUrl) {
+    throw new Error('Cannot save an empty image creation.');
+  }
   let storagePath = record.storagePath;
 
   if (resolvedUrl.startsWith('data:image/') && storage) {

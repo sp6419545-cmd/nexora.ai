@@ -1,7 +1,9 @@
 import {
+  auth,
   db,
   collection,
   doc,
+  getDoc,
   getDocs,
   setDoc,
   updateDoc,
@@ -13,6 +15,7 @@ import {
   handleFirestoreError,
 } from '../firebase';
 import { QuizAttempt, StudySession, StudyTask, StudyTaskStatus, ThemeStudioConfig } from '../types';
+import type { SmartStudyPlanState, SmartTimetableSession } from '../utils/studyPlannerEngine';
 
 export async function fetchUserStudySessions(uid: string): Promise<StudySession[]> {
   const path = `users/${uid}/studySessions`;
@@ -187,7 +190,7 @@ export async function updateUserSettingsInFirestore(
     curriculum: 'ICSE';
     targetExam: 'JEE Advanced' | 'JEE Main' | 'JEE Foundation' | 'ICSE Board' | 'Olympiad';
     dailyStudyGoalMinutes: number;
-    themePreference?: 'light' | 'dark' | 'aurora';
+    themePreference?: 'light' | 'dark' | 'midnight_aurora' | 'ocean' | 'aurora';
   }
 ): Promise<void> {
   const path = `users/${uid}`;
@@ -207,7 +210,7 @@ export async function updateUserSettingsInFirestore(
 
 export async function updateUserThemePreferenceInFirestore(
   uid: string,
-  themePreference: 'light' | 'dark' | 'aurora'
+  themePreference: 'light' | 'dark' | 'midnight_aurora' | 'ocean' | 'aurora'
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
@@ -222,7 +225,7 @@ export async function updateUserThemePreferenceInFirestore(
 export async function updateUserThemeStudioInFirestore(
   uid: string,
   themeStudio: ThemeStudioConfig,
-  themePreference: 'light' | 'dark' | 'aurora'
+  themePreference: 'light' | 'dark' | 'midnight_aurora' | 'ocean' | 'aurora'
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
@@ -247,3 +250,94 @@ export async function updateUserThemeStudioInFirestore(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+const ACTIVE_SMART_PLAN_DOC_ID = 'active_plan';
+
+export async function fetchSmartStudyPlanFromFirestore(
+  uid: string
+): Promise<SmartStudyPlanState | null> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return null;
+  const path = `users/${uid}/smartStudyPlans/${ACTIVE_SMART_PLAN_DOC_ID}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'smartStudyPlans', ACTIVE_SMART_PLAN_DOC_ID));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, any>;
+    let parsedSessions: SmartTimetableSession[] = [];
+    try {
+      const rawArr = JSON.parse(String(data.sessionsJson || '[]'));
+      if (Array.isArray(rawArr)) parsedSessions = rawArr;
+    } catch {
+      parsedSessions = [];
+    }
+    return {
+      id: String(data.id || ACTIVE_SMART_PLAN_DOC_ID),
+      config: {
+        examGoal: data.examGoal || 'JEE Main',
+        examDate: String(data.examDate || '').slice(0, 10),
+        preferredSlot: data.preferredSlot || 'Evening',
+        dailyHours: Array.isArray(data.dailyHours) && data.dailyHours.length === 7
+          ? data.dailyHours.map((h: any) => Number(h) || 0)
+          : [2.5, 2.5, 2.5, 2.5, 2.5, 4, 4],
+        focusSubjects: Array.isArray(data.focusSubjects) && data.focusSubjects.length > 0
+          ? data.focusSubjects
+          : ['physics', 'chemistry', 'mathematics'],
+        customNote: typeof data.customNote === 'string' ? data.customNote : undefined,
+      },
+      sessions: parsedSessions,
+      daysUntilExam: Number(data.daysUntilExam || 60),
+      examPhase: data.examPhase || 'Consolidation (30-90d)',
+      generatedAt: String(data.generatedAt || data.updatedAt || new Date().toISOString()),
+      lastRebalancedAt: typeof data.lastRebalancedAt === 'string' ? data.lastRebalancedAt : undefined,
+      rebalanceCount: Number(data.rebalanceCount || 0),
+      rebalanceSummary: typeof data.rebalanceSummary === 'string' ? data.rebalanceSummary : undefined,
+      deferredTopics: Array.isArray(data.deferredTopics) ? data.deferredTopics : [],
+    };
+  } catch (error) {
+    console.warn('Smart study plan load warning:', path, error);
+    return null;
+  }
+}
+
+export async function saveSmartStudyPlanInFirestore(
+  uid: string,
+  plan: SmartStudyPlanState
+): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  const path = `users/${uid}/smartStudyPlans/${ACTIVE_SMART_PLAN_DOC_ID}`;
+  const serializedSessions = JSON.stringify(plan.sessions.slice(0, 60)).slice(0, 39500);
+  const nowIso = new Date().toISOString();
+
+  const payload: Record<string, any> = {
+    id: ACTIVE_SMART_PLAN_DOC_ID,
+    userId: uid,
+    examGoal: plan.config.examGoal,
+    examDate: String(plan.config.examDate || '').slice(0, 10),
+    preferredSlot: plan.config.preferredSlot,
+    dailyHours: plan.config.dailyHours.slice(0, 7).map((h) => Math.max(0, Math.min(10, Number(h) || 0))),
+    focusSubjects: plan.config.focusSubjects.slice(0, 12),
+    sessionsJson: serializedSessions,
+    daysUntilExam: Math.max(0, Math.min(1095, Math.round(plan.daysUntilExam || 60))),
+    examPhase: String(plan.examPhase || 'Consolidation (30-90d)').slice(0, 40),
+    rebalanceCount: Math.max(0, Math.min(10000, Math.round(plan.rebalanceCount || 0))),
+    deferredTopics: (plan.deferredTopics || []).slice(0, 12).map((t) => String(t).slice(0, 120)),
+    generatedAt: String(plan.generatedAt || nowIso).slice(0, 40),
+    updatedAt: nowIso.slice(0, 40),
+  };
+
+  if (plan.config.customNote?.trim()) {
+    payload.customNote = plan.config.customNote.trim().slice(0, 200);
+  }
+  if (plan.rebalanceSummary?.trim()) {
+    payload.rebalanceSummary = plan.rebalanceSummary.trim().slice(0, 300);
+  }
+  if (plan.lastRebalancedAt) {
+    payload.lastRebalancedAt = String(plan.lastRebalancedAt).slice(0, 40);
+  }
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'smartStudyPlans', ACTIVE_SMART_PLAN_DOC_ID), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+

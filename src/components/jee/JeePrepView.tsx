@@ -47,6 +47,7 @@ export const JeePrepView: React.FC = () => {
     user,
     isAdmin,
     setActiveView,
+    openAiTutorWithContext,
     activeClass,
     setActiveClass,
     awardXp,
@@ -288,7 +289,15 @@ export const JeePrepView: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('chatbot')}
+                onClick={() =>
+                  openAiTutorWithContext({
+                    module: 'jee_tutor',
+                    subjectId: selectedSubject === 'all' ? 'physics' : selectedSubject,
+                    classLevel: 'jee_prep',
+                    prompt: `Help me solve JEE ${selectedSubject === 'all' ? 'PCM' : selectedSubject} doubts with formulas and key problem-solving tricks.`,
+                    autoSend: false,
+                  })
+                }
                 className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/20 transition-all cursor-pointer"
               >
                 <Sparkles className="w-4 h-4 text-purple-300" />
@@ -674,7 +683,32 @@ export const JeePrepView: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => setActiveView('chatbot')}
+                      onClick={() => {
+                        const correctDisplay =
+                          q.type === 'mcq' && q.options
+                            ? `${String.fromCharCode(65 + Number(q.correctAnswer))}) ${q.options[Number(q.correctAnswer)] || q.correctAnswer}`
+                            : String(q.correctAnswer);
+                        const selectedDisplay =
+                          userAns !== undefined
+                            ? q.type === 'mcq' && q.options
+                              ? `${String.fromCharCode(65 + Number(userAns))}) ${q.options[Number(userAns)] || userAns}`
+                              : String(userAns)
+                            : 'Not attempted';
+                        openAiTutorWithContext({
+                          module: 'jee_tutor',
+                          subjectId: q.subjectId,
+                          chapterTitle: q.chapterTitle,
+                          classLevel: q.classLevel,
+                          questionText: q.text,
+                          options: q.options,
+                          selectedAnswer: selectedDisplay,
+                          correctAnswer: correctDisplay,
+                          difficulty: q.difficulty,
+                          examType: q.examType,
+                          prompt: `Explain this JEE ${q.subjectId} question (${q.chapterTitle}) step-by-step:\n\n${q.text}`,
+                          autoSend: true,
+                        });
+                      }}
                       className="text-xs font-bold text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5" />

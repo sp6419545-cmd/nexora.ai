@@ -4,6 +4,7 @@ import {
   simulatePhotosynthesis,
   simulateRespiration,
   calculatePunnettCross,
+  ORGAN_DIAGRAMS,
 } from './bioLabEngine.ts';
 
 test('simulatePhotosynthesis detects light limiting factor and peak conditions', () => {
@@ -69,4 +70,28 @@ test('calculatePunnettCross computes exact monohybrid 3:1 and dihybrid 16-cell g
   assert.equal(dihybrid.grid.flat().length, 16);
   const topPheno = dihybrid.phenotypeCounts[0];
   assert.equal(topPheno.count, 9);
+});
+
+test('ORGAN_DIAGRAMS provides all 8 required biology diagrams with labeled hotspots', () => {
+  const ids = ORGAN_DIAGRAMS.map((d) => d.id);
+  const required = [
+    'heart',
+    'digestive',
+    'lungs',
+    'brain',
+    'nervous',
+    'plant_cell',
+    'animal_cell',
+    'blood_cells',
+  ] as const;
+
+  for (const id of required) {
+    assert.ok(ids.includes(id), `Missing diagram: ${id}`);
+    const diagram = ORGAN_DIAGRAMS.find((d) => d.id === id)!;
+    assert.ok(diagram.hotspots.length >= 5, `Diagram ${id} should have at least 5 labeled hotspots`);
+    for (const spot of diagram.hotspots) {
+      assert.ok(spot.label.trim().length > 0 && spot.description.trim().length > 0);
+      assert.ok(spot.x >= 0 && spot.x <= 100 && spot.y >= 0 && spot.y <= 100);
+    }
+  }
 });

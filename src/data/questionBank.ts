@@ -1,5 +1,6 @@
 import { Question } from '../types';
 import { ICSE_EXTRA_QUESTIONS } from './icseExtraQuestions';
+import { NEXORA_STARTER_KNOWLEDGE_BANK } from './nexoraKnowledgeBank';
 
 /**
  * Curated question bank strictly segmented across:
@@ -926,4 +927,5 @@ const BASE_CURATED_QUESTIONS: Question[] = [
 export const CURATED_QUESTION_BANK: Question[] = [
   ...BASE_CURATED_QUESTIONS,
   ...ICSE_EXTRA_QUESTIONS,
+  ...NEXORA_STARTER_KNOWLEDGE_BANK,
 ];

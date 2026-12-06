@@ -509,9 +509,21 @@ export const MICROORGANISM_PROFILES: MicrobeProfile[] = [
 ];
 
 export interface OrganDiagramData {
-  id: 'heart' | 'brain' | 'lungs' | 'kidney' | 'eye' | 'leaf';
+  id:
+    | 'heart'
+    | 'digestive'
+    | 'lungs'
+    | 'brain'
+    | 'nervous'
+    | 'plant_cell'
+    | 'animal_cell'
+    | 'blood_cells'
+    | 'kidney'
+    | 'eye'
+    | 'leaf';
   title: string;
   subtitle: string;
+  category: 'human_system' | 'cellular' | 'organ';
   hotspots: Array<{
     id: string;
     label: string;
@@ -525,41 +537,119 @@ export const ORGAN_DIAGRAMS: OrganDiagramData[] = [
   {
     id: 'heart',
     title: 'Human Heart (Longitudinal Section)',
-    subtitle: 'Four-chambered muscular double pump',
+    subtitle: 'Four-chambered muscular double pump with oxygenated & deoxygenated circuits',
+    category: 'human_system',
     hotspots: [
-      { id: 'ra', label: 'Right Atrium', x: 34, y: 36, description: 'Receives deoxygenated blood from the body via superior & inferior vena cava.' },
-      { id: 'rv', label: 'Right Ventricle', x: 36, y: 66, description: 'Pumps deoxygenated blood into the pulmonary artery toward lungs.' },
-      { id: 'la', label: 'Left Atrium', x: 66, y: 36, description: 'Receives freshly oxygenated blood from lungs via four pulmonary veins.' },
-      { id: 'lv', label: 'Left Ventricle', x: 64, y: 68, description: 'Thickest muscular wall; pumps oxygenated blood through aorta to whole body.' },
-      { id: 'aorta', label: 'Aortic Arch', x: 52, y: 16, description: 'Main systemic artery carrying high-pressure oxygenated blood upward and downward.' },
+      { id: 'ra', label: 'Right Atrium', x: 31, y: 37, description: 'Collects deoxygenated blood returning from body via superior and inferior vena cava; houses SAN pacemaker.' },
+      { id: 'rv', label: 'Right Ventricle', x: 36, y: 63, description: 'Contracts to propel deoxygenated blood through the pulmonary semilunar valve into the pulmonary trunk.' },
+      { id: 'la', label: 'Left Atrium', x: 69, y: 37, description: 'Receives oxygen-rich blood arriving from both lungs via four pulmonary veins.' },
+      { id: 'lv', label: 'Left Ventricle', x: 65, y: 66, description: 'Thickest myocardial wall (~3x right ventricle); generates high systemic pressure into the aorta.' },
+      { id: 'aorta', label: 'Aortic Arch', x: 56, y: 14, description: 'Largest elastic artery carrying oxygenated blood upward to head/arms and downward to trunk.' },
+      { id: 'pulmonary', label: 'Pulmonary Artery', x: 43, y: 24, description: 'Only artery carrying deoxygenated blood in adults; branches to left and right lungs.' },
+      { id: 'septum', label: 'Interventricular Septum', x: 50, y: 79, description: 'Muscular wall preventing mixing of oxygenated left-heart and deoxygenated right-heart blood.' },
     ],
   },
   {
-    id: 'brain',
-    title: 'Human Brain (Sagittal View)',
-    subtitle: 'Central command of nervous integration',
+    id: 'digestive',
+    title: 'Human Digestive System',
+    subtitle: 'Alimentary canal & accessory glands for enzymatic breakdown and absorption',
+    category: 'human_system',
     hotspots: [
-      { id: 'cerebrum', label: 'Cerebrum', x: 48, y: 28, description: 'Largest region; seat of intelligence, reasoning, memory, speech, and voluntary control.' },
-      { id: 'cerebellum', label: 'Cerebellum', x: 71, y: 62, description: 'Coordinates muscular balance, posture, and precision motor movements.' },
-      { id: 'medulla', label: 'Medulla Oblongata', x: 56, y: 79, description: 'Controls involuntary vital functions: heartbeat, breathing rhythm, swallowing.' },
-      { id: 'hypothalamus', label: 'Hypothalamus & Pituitary', x: 41, y: 54, description: 'Regulates body temperature, thirst, hunger, and master endocrine secretion.' },
+      { id: 'mouth', label: 'Buccal Cavity & Salivary Glands', x: 50, y: 11, description: 'Mechanical mastication plus salivary amylase (ptyalin) converting starch into maltose.' },
+      { id: 'oesophagus', label: 'Oesophagus (Peristalsis)', x: 50, y: 27, description: 'Muscular food pipe pushing chewed bolus downward via rhythmic peristaltic waves.' },
+      { id: 'liver', label: 'Liver & Gallbladder', x: 35, y: 42, description: 'Secretes alkaline bile stored in gallbladder to emulsify fats into tiny micelles; detoxifies portal blood.' },
+      { id: 'stomach', label: 'Stomach (Gastric Juice)', x: 62, y: 45, description: 'Churns food with HCl (kills microbes, pH ~1.8) and pepsin enzyme to digest proteins into peptones.' },
+      { id: 'pancreas', label: 'Pancreas', x: 56, y: 55, description: 'Releases trypsin, pancreatic amylase, and lipase into the duodenum while islets secrete insulin.' },
+      { id: 'small_intestine', label: 'Small Intestine (Villi)', x: 50, y: 69, description: 'Coiled 6m tube completing digestion; finger-like villi & lacteals absorb glucose, amino acids & fatty acids.' },
+      { id: 'large_intestine', label: 'Large Intestine (Colon)', x: 32, y: 76, description: 'Absorbs remaining water and electrolytes; compacts undigested fibre before egestion.' },
     ],
   },
   {
     id: 'lungs',
-    title: 'Respiratory Tree & Alveoli',
-    subtitle: 'Gas diffusion across alveolar capillary bed',
+    title: 'Human Respiratory System',
+    subtitle: 'Conducting airways, bronchial tree & alveolar gas exchange',
+    category: 'human_system',
     hotspots: [
-      { id: 'trachea', label: 'Trachea (C-Cartilage)', x: 50, y: 20, description: 'Reinforced by C-shaped hyaline cartilage rings preventing airway collapse.' },
-      { id: 'bronchus', label: 'Primary Bronchi', x: 36, y: 40, description: 'Bifurcates air into left and right lungs lined with mucus & cilia.' },
-      { id: 'alveoli', label: 'Alveolar Cluster', x: 70, y: 58, description: 'Microscopic single-cell thick air sacs where O2 diffuses into haemoglobin.' },
-      { id: 'diaphragm', label: 'Diaphragm Dome', x: 50, y: 84, description: 'Muscular dome dividing thorax & abdomen; contracts downward to draw air in.' },
+      { id: 'nasal', label: 'Nasal Cavity & Pharynx', x: 50, y: 11, description: 'Warms, moistens, and filters dust/pathogens using nasal hairs and ciliated mucous lining.' },
+      { id: 'trachea', label: 'Trachea (C-Shaped Cartilage)', x: 50, y: 27, description: 'Windpipe kept open at all times by incomplete C-shaped hyaline cartilage rings.' },
+      { id: 'bronchus', label: 'Bronchi & Bronchioles', x: 36, y: 43, description: 'Trachea bifurcates into left & right bronchi, branching into finer bronchioles inside pleural lungs.' },
+      { id: 'alveoli', label: 'Alveoli (Air Sacs)', x: 70, y: 55, description: 'Single-cell-thick moist sacs surrounded by capillaries where O2 diffuses into blood and CO2 diffuses out.' },
+      { id: 'diaphragm', label: 'Muscular Diaphragm', x: 50, y: 84, description: 'Contracts & flattens during inhalation to expand thoracic volume and lower intrapulmonary pressure.' },
+    ],
+  },
+  {
+    id: 'brain',
+    title: 'Human Brain (Sagittal & Functional Regions)',
+    subtitle: 'Central command center for cognition, motor coordination & vital reflexes',
+    category: 'human_system',
+    hotspots: [
+      { id: 'cerebrum', label: 'Cerebrum (Cerebral Cortex)', x: 48, y: 26, description: 'Convoluted gyri/sulci; governs conscious thought, memory, intelligence, vision, speech & voluntary movement.' },
+      { id: 'corpus', label: 'Corpus Callosum', x: 49, y: 40, description: 'Thick myelinated nerve tract bridging and synchronizing left and right cerebral hemispheres.' },
+      { id: 'hypothalamus', label: 'Hypothalamus & Pituitary', x: 39, y: 55, description: 'Maintains body temperature, hunger, thirst & directs pituitary endocrine secretions.' },
+      { id: 'cerebellum', label: 'Cerebellum ("Little Brain")', x: 70, y: 63, description: 'Foliated posterior lobe maintaining posture, equilibrium, and smooth muscular coordination.' },
+      { id: 'medulla', label: 'Pons & Medulla Oblongata', x: 55, y: 78, description: 'Brainstem centers regulating involuntary heartbeat, breathing rate, blood pressure & swallowing.' },
+    ],
+  },
+  {
+    id: 'nervous',
+    title: 'Human Nervous System & Neuron',
+    subtitle: 'CNS command network and multipolar myelinated neuron transmission',
+    category: 'human_system',
+    hotspots: [
+      { id: 'cns', label: 'Central Nervous System (Brain & Spinal Cord)', x: 24, y: 28, description: 'Integrates sensory input and coordinates rapid motor commands and spinal reflex arcs.' },
+      { id: 'dendrites', label: 'Dendrites', x: 52, y: 31, description: 'Branched cytoplasmic projections receiving chemical signals from neighboring neurons.' },
+      { id: 'cyton', label: 'Cell Body (Cyton / Soma)', x: 64, y: 40, description: 'Houses the prominent nucleus, Nissl granules, and organelles sustaining neuronal metabolism.' },
+      { id: 'myelin', label: 'Axon & Myelin Sheath', x: 76, y: 58, description: 'Long insulated nerve fibre; Schwann-cell myelin speeds up saltatory impulse conduction.' },
+      { id: 'synapse', label: 'Axon Terminals (Synapse)', x: 85, y: 77, description: 'Releases neurotransmitters across the synaptic cleft to stimulate the next neuron or effector muscle.' },
+    ],
+  },
+  {
+    id: 'plant_cell',
+    title: 'Plant Cell (Eukaryotic Ultrastructure)',
+    subtitle: 'Cellulose-walled photosynthetic cell with large central vacuole',
+    category: 'cellular',
+    hotspots: [
+      { id: 'cell_wall', label: 'Cellulose Cell Wall', x: 14, y: 20, description: 'Rigid outer protective boundary made of cellulose microfibrils giving fixed polygonal shape.' },
+      { id: 'vacuole', label: 'Central Vacuole (Tonoplast)', x: 40, y: 52, description: 'Large sap-filled chamber maintaining osmotic turgor pressure against the cell wall.' },
+      { id: 'nucleus', label: 'Peripheral Nucleus & Nucleolus', x: 74, y: 36, description: 'Pushed aside by the central vacuole; stores chromosomal DNA and coordinates transcription.' },
+      { id: 'chloroplast', label: 'Chloroplasts (Grana)', x: 28, y: 28, description: 'Double-membrane green plastids containing chlorophyll in stacked thylakoid grana.' },
+      { id: 'mitochondria', label: 'Mitochondria', x: 68, y: 72, description: 'Generates cellular ATP through aerobic oxidation of synthesized sugars.' },
+      { id: 'golgi', label: 'Golgi Dictyosomes & ER', x: 73, y: 56, description: 'Packages cell-wall polysaccharides and secretory proteins into transport vesicles.' },
+    ],
+  },
+  {
+    id: 'animal_cell',
+    title: 'Animal Cell (Eukaryotic Ultrastructure)',
+    subtitle: 'Flexible plasma-membrane cell with centrosome and dense organelles',
+    category: 'cellular',
+    hotspots: [
+      { id: 'membrane', label: 'Plasma Membrane', x: 17, y: 45, description: 'Selectively permeable phospholipid bilayer enclosing cytoplasm without a rigid cell wall.' },
+      { id: 'nucleus', label: 'Central Nucleus & Nucleolus', x: 50, y: 48, description: 'Double-pored nuclear envelope housing DNA chromatin and dense rRNA-making nucleolus.' },
+      { id: 'mitochondria', label: 'Mitochondria', x: 29, y: 32, description: 'Powerhouse organelle with folded cristae producing high-energy ATP molecules.' },
+      { id: 'er', label: 'Rough & Smooth ER', x: 64, y: 38, description: 'Ribosome-studded Rough ER folds proteins; Smooth ER synthesizes membrane lipids.' },
+      { id: 'golgi', label: 'Golgi Apparatus', x: 68, y: 66, description: 'Modifies, sorts, and packages enzymes into vesicles and primary lysosomes.' },
+      { id: 'centrosome', label: 'Centrosome & Centrioles', x: 35, y: 25, description: 'Paired microtubule cylinders unique to animal cells forming mitotic spindle fibres.' },
+      { id: 'lysosome', label: 'Lysosomes', x: 33, y: 69, description: 'Hydrolytic enzyme sacs digesting aged organelles and engulfed foreign bacteria.' },
+    ],
+  },
+  {
+    id: 'blood_cells',
+    title: 'Human Blood Cells & Plasma',
+    subtitle: 'Formed cellular elements suspended in straw-coloured liquid plasma',
+    category: 'cellular',
+    hotspots: [
+      { id: 'rbc', label: 'Erythrocytes (Red Blood Cells)', x: 27, y: 42, description: 'Biconcave enucleated discs packed with haemoglobin transporting O2 as oxyhaemoglobin.' },
+      { id: 'neutrophil', label: 'Phagocytic WBC (Neutrophil)', x: 55, y: 30, description: 'Multi-lobed nucleus leucocyte that engulfs and destroys invading bacteria by phagocytosis.' },
+      { id: 'lymphocyte', label: 'Lymphocyte (Antibody WBC)', x: 75, y: 44, description: 'Large round-nucleus WBC producing specific antibodies and mediating adaptive immunity.' },
+      { id: 'platelets', label: 'Thrombocytes (Platelets)', x: 60, y: 73, description: 'Tiny cell fragments releasing thromboplastin to initiate fibrin blood clotting at wounds.' },
+      { id: 'plasma', label: 'Blood Plasma Matrix', x: 34, y: 76, description: '90% water solution carrying glucose, amino acids, hormones, fibrinogen, and dissolved CO2.' },
     ],
   },
   {
     id: 'kidney',
     title: 'Nephron & Kidney Filtration',
     subtitle: 'Ultrafiltration and selective reabsorption unit',
+    category: 'organ',
     hotspots: [
       { id: 'bowman', label: 'Bowman Capsule & Glomerulus', x: 28, y: 28, description: 'High-pressure capillary tuft filters water, glucose, salts, and urea into capsule.' },
       { id: 'pct', label: 'Proximal Convoluted Tubule', x: 46, y: 44, description: 'Reabsorbs 100% of glucose, amino acids, and ~65% of water & NaCl.' },
@@ -571,6 +661,7 @@ export const ORGAN_DIAGRAMS: OrganDiagramData[] = [
     id: 'eye',
     title: 'Human Eye (Optical Section)',
     subtitle: 'Photoreceptor focusing apparatus',
+    category: 'organ',
     hotspots: [
       { id: 'cornea', label: 'Cornea', x: 18, y: 50, description: 'Transparent anterior bulge providing primary refraction of incoming light rays.' },
       { id: 'lens', label: 'Crystalline Lens', x: 32, y: 50, description: 'Flexible biconvex protein lens adjusted by ciliary muscles for accommodation.' },
@@ -582,6 +673,7 @@ export const ORGAN_DIAGRAMS: OrganDiagramData[] = [
     id: 'leaf',
     title: 'Leaf Cross-Section (Transverse)',
     subtitle: 'Solar factory optimized for gas exchange',
+    category: 'organ',
     hotspots: [
       { id: 'cuticle', label: 'Waxy Cuticle & Upper Epidermis', x: 50, y: 15, description: 'Waterproof lipid layer minimizing cuticular transpiration loss while transmitting light.' },
       { id: 'palisade', label: 'Palisade Mesophyll', x: 48, y: 36, description: 'Tightly packed columnar cells packed with chloroplasts for maximal light capture.' },

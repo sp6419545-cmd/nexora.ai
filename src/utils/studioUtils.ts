@@ -23,6 +23,22 @@ export const STUDIO_QUALITY_PRESETS: Record<
   '1080p': { width: 720, height: 1280, bitrate: 3_200_000, label: '1080p Full HD' },
 };
 
+export function resolveStudioCanvasDimensions(
+  quality: AiStudioQuality = '720p',
+  aspectRatio: '16:9' | '9:16' = '9:16'
+): { width: number; height: number; bitrate: number; label: string } {
+  const preset = STUDIO_QUALITY_PRESETS[quality] || STUDIO_QUALITY_PRESETS['720p'];
+  if (aspectRatio === '16:9') {
+    return {
+      width: preset.height,
+      height: preset.width,
+      bitrate: preset.bitrate,
+      label: preset.label,
+    };
+  }
+  return preset;
+}
+
 export const STUDIO_LENGTH_PRESETS: Record<
   AiStudioLength,
   { label: string; sceneCount: number; targetSeconds: number; description: string }
@@ -304,6 +320,9 @@ export function sanitizeStudioVideoForFirestore(
   if (record.quality === '480p' || record.quality === '720p' || record.quality === '1080p') {
     sanitized.quality = record.quality;
   }
+  if (record.aspectRatio === '16:9' || record.aspectRatio === '9:16') {
+    sanitized.aspectRatio = record.aspectRatio;
+  }
   if (
     typeof record.thumbnailDataUrl === 'string' &&
     record.thumbnailDataUrl.length > 0 &&
@@ -314,3 +333,82 @@ export function sanitizeStudioVideoForFirestore(
 
   return stripUndefinedDeep(sanitized);
 }
+
+export interface VideoRecordingProfile {
+  includeAudio: boolean;
+  mimeType: string;
+  videoBitsPerSecond?: number;
+}
+
+export function buildVideoRecordingProfiles(params: {
+  hasAudio: boolean;
+  presetBitrate: number;
+  isTypeSupported?: (mime: string) => boolean;
+}): VideoRecordingProfile[] {
+  const { hasAudio, presetBitrate, isTypeSupported } = params;
+  const supports = (mime: string): boolean => {
+    if (!mime) return true;
+    if (typeof isTypeSupported !== 'function') return true;
+    try {
+      return Boolean(isTypeSupported(mime));
+    } catch {
+      return false;
+    }
+  };
+
+  const bitrate = Number.isFinite(presetBitrate) && presetBitrate > 0 ? presetBitrate : 1_900_000;
+  const profiles: VideoRecordingProfile[] = [];
+  const seen = new Set<string>();
+
+  const pushProfile = (includeAudio: boolean, mimeType: string, withBitrate: boolean = true) => {
+    if (mimeType && !supports(mimeType)) return;
+    const key = `${includeAudio ? 'av' : 'v'}|${mimeType}|${withBitrate ? bitrate : 0}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    profiles.push({
+      includeAudio,
+      mimeType,
+      ...(withBitrate ? { videoBitsPerSecond: bitrate } : {}),
+    });
+  };
+
+  if (hasAudio) {
+    // Prefer VP8+Opus first for broadest MediaRecorder muxer stability across Chromium/Linux/macOS
+    pushProfile(true, 'video/webm;codecs=vp8,opus', true);
+    pushProfile(true, 'video/webm;codecs=vp9,opus', true);
+    pushProfile(true, 'video/webm', true);
+    pushProfile(true, 'video/mp4', true);
+    pushProfile(true, '', false);
+  }
+
+  // Always include video-only profiles (primary when hasAudio=false, automatic recovery if audio muxing fails)
+  pushProfile(false, 'video/webm;codecs=vp8', true);
+  pushProfile(false, 'video/webm;codecs=vp9', true);
+  pushProfile(false, 'video/webm', true);
+  pushProfile(false, 'video/mp4', true);
+  pushProfile(false, '', false);
+
+  return profiles;
+}
+
+export function clampVideoRenderProgress(elapsedSec: number, totalSec: number): number {
+  const safeTotal = Math.max(0.1, Number(totalSec) || 1);
+  const safeElapsed = Math.max(0, Number(elapsedSec) || 0);
+  return Math.min(99, Math.max(0, Math.round((safeElapsed / safeTotal) * 100)));
+}
+
+export function findActiveVideoSegmentIndex(
+  segments: ReadonlyArray<{ startSec: number; durationSec: number }>,
+  elapsedSec: number
+): number {
+  if (!segments.length) return 0;
+  const t = Math.max(0, Number(elapsedSec) || 0);
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (t >= seg.startSec && t < seg.startSec + seg.durationSec) {
+      return i;
+    }
+  }
+  return segments.length - 1;
+}
+

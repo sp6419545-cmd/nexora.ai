@@ -20,13 +20,12 @@ import {
   Sliders,
   Image as ImageIcon,
   X,
-  Users,
   History,
   Hourglass,
+  Upload,
+  Loader2,
 } from 'lucide-react';
-import { auth } from '../../firebase';
 import { useApp } from '../../context/AppContext';
-import { getOptionalFirebaseAuthHeaders } from '../../services/authHeaders';
 import {
   AiStudioLanguage,
   AiStudioLength,
@@ -34,14 +33,16 @@ import {
   AiStudioScene,
   AiStudioVideoRecord,
   AiStudioVoice,
+  AiVideoAspectRatio,
+  AiVideoDurationOption,
+  AiVideoJobRecord,
+  AiVideoStyleOption,
+  GeminiAiStatusResponse,
 } from '../../types';
 import {
-  STUDIO_LANGUAGE_OPTIONS,
-  STUDIO_LENGTH_PRESETS,
-  STUDIO_QUALITY_PRESETS,
   STUDIO_TOPIC_PRESETS,
-  STUDIO_VOICES,
   computeTotalSceneDuration,
+  inferDiagramTypeFromText,
   normalizeStudioScenes,
 } from '../../utils/studioUtils';
 import {
@@ -55,7 +56,18 @@ import {
   saveStudioVideoRecord,
   subscribeStudioVideos,
 } from '../../services/studioService';
-import { parseJsonResponseSafe } from '../../utils/safeJsonFetch';
+import {
+  cancelGeminiVideoJob,
+  clearFinishedGeminiVideoJobs,
+  createGeminiVideoJob,
+  deleteAiVideoJobFromFirestore,
+  fetchGeminiAiStatus,
+  GeminiClientApiError,
+  getGeminiVideoJob,
+  listGeminiVideoJobs,
+  saveAiVideoJobToFirestore,
+  subscribeUserAiVideoJobs,
+} from '../../services/geminiAiService';
 
 type GenerationStage =
   | 'idle'
@@ -319,7 +331,26 @@ export const AiStudioView: React.FC = () => {
   const [copiedScript, setCopiedScript] = useState<boolean>(false);
   const [savedVideos, setSavedVideos] = useState<AiStudioVideoRecord[]>([]);
 
-  // Multi-user video queue & history state
+  const [geminiStatus, setGeminiStatus] = useState<GeminiAiStatusResponse | null>(null);
+  const [studioEngine, setStudioEngine] = useState<'free_explainer' | 'cloud_omni'>('free_explainer');
+  const [videoAspectRatio, setVideoAspectRatio] = useState<AiVideoAspectRatio>('16:9');
+  const [videoDuration, setVideoDuration] = useState<AiVideoDurationOption>('8s');
+  const [videoStyle, setVideoStyle] = useState<AiVideoStyleOption>('educational');
+  const [refImagePreview, setRefImagePreview] = useState<{
+    name: string;
+    mimeType: string;
+    dataBase64: string;
+    dataUrl: string;
+  } | null>(null);
+  const refImageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [geminiJobs, setGeminiJobs] = useState<AiVideoJobRecord[]>([]);
+  const [firestoreJobs, setFirestoreJobs] = useState<AiVideoJobRecord[]>([]);
+  const [activeGeminiJobId, setActiveGeminiJobId] = useState<string | null>(null);
+  const [submittingJob, setSubmittingJob] = useState<boolean>(false);
+  const [clearingJobs, setClearingJobs] = useState<boolean>(false);
+
+  // Legacy scene/saved video controls
   const [quotaInfo, setQuotaInfo] = useState<StudioQuotaInfo>({
     dailyLimit: 7,
     usedToday: 0,
@@ -328,38 +359,11 @@ export const AiStudioView: React.FC = () => {
     maxConcurrent: 2,
     queuedCount: 0,
   });
-  const [jobHistory, setJobHistory] = useState<ServerVideoJobView[]>([]);
+  const [jobHistory] = useState<ServerVideoJobView[]>([]);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [activeQueuePosition, setActiveQueuePosition] = useState<number>(0);
-  const [activeEstimatedWaitSec, setActiveEstimatedWaitSec] = useState<number>(0);
+  const [activeQueuePosition] = useState<number>(0);
+  const [activeEstimatedWaitSec] = useState<number>(0);
   const renderedJobIdsRef = useRef<Set<string>>(new Set());
-  const clientIdRef = useRef<string>('');
-
-  const getStudioHeaders = async (): Promise<Record<string, string>> => {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (!clientIdRef.current && typeof window !== 'undefined') {
-      const existing = window.localStorage.getItem('nexora_studio_client_id');
-      if (existing) {
-        clientIdRef.current = existing;
-      } else {
-        const created = `cid_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-        window.localStorage.setItem('nexora_studio_client_id', created);
-        clientIdRef.current = created;
-      }
-    }
-    if (clientIdRef.current) {
-      headers['X-Nexora-Client-Id'] = clientIdRef.current;
-    }
-    try {
-      if (isAuthenticated && auth.currentUser) {
-        const token = await auth.currentUser.getIdToken(false);
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-      }
-    } catch {
-      // Guest or offline fallback uses X-Nexora-Client-Id
-    }
-    return headers;
-  };
 
   // Image Editing Overlay State
   const [editingImageOpen, setEditingImageOpen] = useState<boolean>(false);
@@ -374,6 +378,7 @@ export const AiStudioView: React.FC = () => {
   const editorCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const activeUrlRef = useRef<string | null>(null);
+  const isMountedRef = useRef<boolean>(true);
 
   const replaceActiveVideoUrl = (blob: Blob | null) => {
     if (activeUrlRef.current) {
@@ -390,7 +395,9 @@ export const AiStudioView: React.FC = () => {
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (activeUrlRef.current) {
         URL.revokeObjectURL(activeUrlRef.current);
       }
@@ -404,34 +411,158 @@ export const AiStudioView: React.FC = () => {
     const unsub = subscribeStudioVideos(user.uid, (items) => {
       setSavedVideos(items);
     });
-    return () => unsub();
+    const unsubJobs = subscribeUserAiVideoJobs(user.uid, (items) => {
+      if (isMountedRef.current) setFirestoreJobs(items);
+    });
+    return () => {
+      unsub();
+      unsubJobs();
+    };
   }, [isAuthenticated, user?.uid]);
 
   const fetchStudioJobsAndQuota = async () => {
     try {
-      const headers = await getStudioHeaders();
-      const resp = await fetch('/api/studio/jobs', { headers });
-      const parsed = await parseJsonResponseSafe<{
-        jobs?: ServerVideoJobView[];
-        quota?: StudioQuotaInfo;
-        queue?: { activeCount: number; maxConcurrent: number; queuedCount: number; dailyLimit: number };
-      }>(resp);
-      if (parsed.ok && parsed.data) {
-        if (Array.isArray(parsed.data.jobs)) {
-          setJobHistory(parsed.data.jobs);
-        }
-        if (parsed.data.quota || parsed.data.queue) {
-          setQuotaInfo((prev) => normalizeStudioQuota(parsed.data?.quota, parsed.data?.queue, prev));
-        }
+      const [statusData, jobsData] = await Promise.all([
+        fetchGeminiAiStatus().catch(() => null),
+        listGeminiVideoJobs().catch(() => null),
+      ]);
+      if (!isMountedRef.current) return;
+      if (statusData) setGeminiStatus(statusData);
+      if (jobsData) {
+        setGeminiJobs(jobsData.jobs);
+        setQuotaInfo((prev) => ({
+          ...prev,
+          activeCount: jobsData.queue.activeCount,
+          queuedCount: jobsData.queue.queuedCount,
+          maxConcurrent: statusData?.videoQueue?.maxConcurrentPerUser ?? 2,
+        }));
       }
-    } catch {
-      // Ignore transient polling failures
-    }
+    } catch {}
   };
 
   useEffect(() => {
     void fetchStudioJobsAndQuota();
   }, [isAuthenticated, user?.uid]);
+
+  const mergedGeminiJobs = useMemo(() => {
+    const map = new Map<string, AiVideoJobRecord>();
+    for (const fj of firestoreJobs) map.set(fj.id, fj);
+    for (const lj of geminiJobs) map.set(lj.id, lj);
+    return Array.from(map.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [firestoreJobs, geminiJobs]);
+
+  const activeGeminiJob = useMemo(() => {
+    if (activeGeminiJobId) {
+      return mergedGeminiJobs.find((j) => j.id === activeGeminiJobId) || null;
+    }
+    return mergedGeminiJobs[0] || null;
+  }, [activeGeminiJobId, mergedGeminiJobs]);
+
+  // Non-blocking polling for queued/processing Gemini video jobs
+  useEffect(() => {
+    const activeIds = geminiJobs
+      .filter((j) => j.status === 'queued' || j.status === 'processing')
+      .map((j) => j.id);
+    if (activeIds.length === 0) return;
+
+    const timer = window.setInterval(async () => {
+      for (const jId of activeIds) {
+        try {
+          const updated = await getGeminiVideoJob(jId);
+          if (!isMountedRef.current) return;
+          setGeminiJobs((prev) => [updated, ...prev.filter((p) => p.id !== updated.id)]);
+          if (isAuthenticated && user?.uid) {
+            void saveAiVideoJobToFirestore(user.uid, updated).catch(() => {});
+          }
+          if (updated.id === activeGeminiJobId) {
+            setRenderProgress(updated.progress);
+            setStatusMessage(updated.statusMessage || `Video job ${updated.status}`);
+            if (updated.status === 'completed') {
+              setStage('ready');
+              setErrorMsg(null);
+            } else if (updated.status === 'failed') {
+              setStage('error');
+              setErrorMsg(updated.errorMessage || 'Video generation failed.');
+            } else if (updated.status === 'cancelled') {
+              setStage('idle');
+            }
+          }
+        } catch {}
+      }
+    }, 2500);
+
+    return () => window.clearInterval(timer);
+  }, [geminiJobs, activeGeminiJobId, isAuthenticated, user?.uid]);
+
+  const buildExplainerScenesForPrompt = (
+    promptText: string,
+    durationOpt: AiVideoDurationOption,
+    selectedLanguage: AiStudioLanguage
+  ): AiStudioScene[] => {
+    const diagramType = inferDiagramTypeFromText(promptText);
+    const totalTargetSec =
+      durationOpt === '5s' ? 5 : durationOpt === '10s' ? 10 : durationOpt === '15s' ? 15 : 8;
+    const sceneCount = durationOpt === '15s' ? 3 : 2;
+    const perSceneSec = Number((totalTargetSec / sceneCount).toFixed(1));
+    const palettes: AiStudioScene['palette'][] = ['indigo', 'cyan', 'emerald'];
+
+    const drafts = [
+      {
+        heading:
+          selectedLanguage === 'hi'
+            ? 'मुख्य अवधारणा एवं सिद्धांत'
+            : selectedLanguage === 'hinglish'
+              ? 'Core Concept & Principle'
+              : 'Core Principle & Visual Setup',
+        narration:
+          selectedLanguage === 'hi'
+            ? `${promptText} को मुख्य वैज्ञानिक नियमों और आरेख की सहायता से स्पष्ट रूप से समझते हैं।`
+            : `${promptText}: breaking down the governing principle, key variables, and physical intuition.`,
+        subtitle: promptText.slice(0, 96),
+        diagramType,
+        palette: palettes[0],
+        primaryLabel: promptText.slice(0, 34),
+        callouts: ['Key Mechanism', 'Core Principle'],
+      },
+      {
+        heading:
+          selectedLanguage === 'hi'
+            ? 'कार्यप्रणाली एवं उदाहरण'
+            : selectedLanguage === 'hinglish'
+              ? 'Step-by-Step Working'
+              : 'Step-by-Step Dynamics & Insight',
+        narration:
+          selectedLanguage === 'hi'
+            ? `अब देखते हैं कि ${promptText} में प्रत्येक घटक किस प्रकार संतुलन और परिणाम बनाता है।`
+            : `Visualizing how inputs transform into the final outcome in ${promptText.slice(0, 80)}.`,
+        subtitle: `Key takeaway for ${promptText.slice(0, 72)}`,
+        diagramType,
+        palette: palettes[1],
+        primaryLabel: 'Dynamics & Cause',
+        callouts: ['Cause -> Effect', 'Exam Takeaway'],
+      },
+    ];
+
+    if (sceneCount >= 3) {
+      drafts.push({
+        heading:
+          selectedLanguage === 'hi'
+            ? 'त्वरित पुनरावृत्ति सारांश'
+            : selectedLanguage === 'hinglish'
+              ? 'Quick Revision Summary'
+              : 'Quick Revision & Application',
+        narration: `Review the core takeaway and real-world application of ${promptText.slice(0, 85)}.`,
+        subtitle: 'Summary & Real-World Check',
+        diagramType,
+        palette: palettes[2],
+        primaryLabel: 'Concept Check',
+        callouts: ['Remember Formula', 'Apply Concept'],
+      });
+    }
+
+    const normalized = normalizeStudioScenes(drafts, promptText, selectedLanguage);
+    return normalized.map((sc) => ({ ...sc, durationSec: perSceneSec }));
+  };
 
   const synthesizeClipsAndRender = async (params: {
     videoId: string;
@@ -443,6 +574,9 @@ export const AiStudioView: React.FC = () => {
     selectedLength: AiStudioLength;
     selectedVoice: AiStudioVoice;
     selectedQuality?: AiStudioQuality;
+    selectedAspectRatio?: AiVideoAspectRatio;
+    selectedStyle?: AiVideoStyleOption;
+    referenceImageDataUrl?: string;
     enableSubtitles?: boolean;
   }) => {
     const {
@@ -455,69 +589,35 @@ export const AiStudioView: React.FC = () => {
       selectedLength,
       selectedVoice,
       selectedQuality = quality,
+      selectedAspectRatio = videoAspectRatio,
+      selectedStyle = videoStyle,
+      referenceImageDataUrl = refImagePreview?.dataUrl,
       enableSubtitles = subtitlesEnabled,
     } = params;
 
-    // Step 2: Generate Multi-AI Speech narration clips (Gemini TTS / OpenAI fallback)
-    setStage('voicing');
-    const audioClips: SceneAudioClip[] = [];
-    let ttsRateLimited = false;
-    for (let i = 0; i < scenes.length; i++) {
-      const sc = scenes[i];
-      if (ttsRateLimited) {
-        audioClips.push({ sceneNumber: sc.sceneNumber });
-        continue;
-      }
-      if (i > 0) {
-        await new Promise((r) => setTimeout(r, 300));
-      }
-      setStatusMessage(`Recording AI voice-over (${i + 1}/${scenes.length}) with ${selectedVoice}...`);
-      try {
-        const authHeaders = await getOptionalFirebaseAuthHeaders();
-        const ttsResp = await fetch('/api/studio/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          body: JSON.stringify({
-            text: sc.narration,
-            voice: selectedVoice,
-            language: selectedLanguage,
-          }),
-        });
-        if (ttsResp.status === 429) {
-          ttsRateLimited = true;
-          audioClips.push({ sceneNumber: sc.sceneNumber });
-          continue;
-        }
-        const parsedTts = await parseJsonResponseSafe<{ audioDataUrl?: string }>(ttsResp);
-        if (parsedTts.ok && parsedTts.data?.audioDataUrl) {
-          audioClips.push({
-            sceneNumber: sc.sceneNumber,
-            audioDataUrl: parsedTts.data.audioDataUrl,
-          });
-        } else {
-          audioClips.push({ sceneNumber: sc.sceneNumber });
-        }
-      } catch {
-        audioClips.push({ sceneNumber: sc.sceneNumber });
-      }
-    }
-
-    // Step 3: Render animated 9:16 video + audio into WebM Blob
+    const audioClips: SceneAudioClip[] = scenes.map((sc) => ({ sceneNumber: sc.sceneNumber }));
     setStage('rendering');
     setRenderProgress(0);
-    setStatusMessage(`Rendering ${selectedQuality} 9:16 portrait explainer video & syncing narration...`);
+    setStatusMessage(
+      `Rendering ${selectedQuality} ${selectedAspectRatio} explainer video (${scenes.length} scenes)...`
+    );
     const { blob, durationSec } = await renderExplainerVideoWebm({
       title,
       scenes,
       audioClips,
       quality: selectedQuality,
+      aspectRatio: selectedAspectRatio,
+      style: selectedStyle,
+      referenceImageDataUrl,
       subtitlesEnabled: enableSubtitles,
-      onProgress: (pct) => setRenderProgress(pct),
+      onProgress: (pct) => {
+        if (isMountedRef.current) setRenderProgress(pct);
+      },
     });
 
+    if (!isMountedRef.current) return;
     replaceActiveVideoUrl(blob);
 
-    // Step 4: Persist locally (IndexedDB) + Firestore metadata
     setStage('saving');
     setStatusMessage('Saving explainer video to My Videos Library...');
     const now = new Date();
@@ -531,6 +631,7 @@ export const AiStudioView: React.FC = () => {
       length: selectedLength,
       voice: selectedVoice,
       quality: selectedQuality,
+      aspectRatio: selectedAspectRatio,
       durationSec,
       sceneCount: scenes.length,
       scenes,
@@ -550,313 +651,210 @@ export const AiStudioView: React.FC = () => {
       setSavedVideos((prev) => [record, ...prev.filter((v) => v.id !== record.id)]);
     }
 
-    setActiveRecord(record);
-    setStage('ready');
-    setStatusMessage('Explainer video ready to play and download.');
+    if (isMountedRef.current) {
+      setActiveGeminiJobId(null);
+      setActiveRecord(record);
+      setStage('ready');
+      setStatusMessage(`Saved ${selectedAspectRatio} explainer video ready to play and download.`);
+    }
   };
 
-  const finalizeCompletedJobRender = async (job: ServerVideoJobView) => {
-    if (!job.result || renderedJobIdsRef.current.has(job.id)) return;
-    renderedJobIdsRef.current.add(job.id);
-    const jobLang: AiStudioLanguage =
-      job.language === 'hi' || job.language === 'hinglish' ? job.language : 'en';
-    const normalizedScenes = normalizeStudioScenes(
-      job.result.scenes || [],
-      job.topic,
-      jobLang
-    );
-    const audioClips: SceneAudioClip[] = (job.result.audioClips || []).map((c) => ({
-      sceneNumber: c.sceneNumber,
-      audioDataUrl: c.audioDataUrl,
-    }));
+  const finalizeCompletedJobRender = async (_job: ServerVideoJobView) => {};
 
-    setStage('rendering');
-    setRenderProgress(5);
-    setStatusMessage(
-      job.result.warningNote
-        ? `${job.result.warningNote} Rendering ${job.quality} 9:16 explainer video...`
-        : `Rendering ${job.quality} 9:16 portrait explainer video...`
-    );
-
-    const { blob, durationSec } = await renderExplainerVideoWebm({
-      title: job.result.title || job.topic,
-      scenes: normalizedScenes,
-      audioClips,
-      quality: (job.quality as AiStudioQuality) || quality,
-      subtitlesEnabled,
-      onProgress: (pct) => setRenderProgress(pct),
-    });
-
-    replaceActiveVideoUrl(blob);
-    setStage('saving');
-    setStatusMessage('Saving explainer video to My Videos Library...');
-
-    const now = new Date();
-    const record: AiStudioVideoRecord = {
-      id: job.id,
-      userId: user?.uid || 'guest',
-      topic: job.topic.slice(0, 600),
-      title: (job.result.title || job.topic).slice(0, 160),
-      summary: (job.result.summary || '').slice(0, 1000),
-      language: jobLang,
-      length: (job.length as AiStudioLength) || 'standard',
-      voice: (job.voice as AiStudioVoice) || 'Kore',
-      quality: (job.quality as AiStudioQuality) || '720p',
-      durationSec,
-      sceneCount: normalizedScenes.length,
-      scenes: normalizedScenes,
-      createdAt: now.toISOString(),
-      createdAtMs: now.getTime(),
-    };
-
-    try {
-      await saveStudioVideoBlob(record.id, blob);
-    } catch {
-      // Ignore private browsing IndexedDB limits
+  const handleSelectReferenceImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) {
+      setErrorMsg('Reference image must be PNG, JPG, or WEBP.');
+      return;
     }
-
-    if (isAuthenticated && user?.uid) {
-      await saveStudioVideoRecord(user.uid, record);
-    } else {
-      setSavedVideos((prev) => [record, ...prev.filter((v) => v.id !== record.id)]);
+    if (file.size > 6 * 1024 * 1024) {
+      setErrorMsg('Reference image must be 6 MB or smaller.');
+      return;
     }
-
-    setActiveRecord(record);
-    setStage('ready');
-    setActiveJobId(null);
-    setStatusMessage('Explainer video ready to play and download.');
-    void fetchStudioJobsAndQuota();
-  };
-
-  useEffect(() => {
-    if (!activeJobId) return;
-    let cancelled = false;
-
-    const pollOnce = async () => {
-      try {
-        const headers = await getStudioHeaders();
-        const resp = await fetch(`/api/studio/jobs/${encodeURIComponent(activeJobId)}`, { headers });
-        const parsed = await parseJsonResponseSafe<{
-          job?: ServerVideoJobView;
-          quota?: StudioQuotaInfo;
-          message?: string;
-        }>(resp);
-        if (cancelled) return;
-        if (parsed.data?.quota) {
-          setQuotaInfo((prev) => normalizeStudioQuota(parsed.data?.quota, undefined, prev));
-        }
-        const job = parsed.data?.job;
-        if (!job) return;
-
-        setJobHistory((prev) => {
-          const filtered = prev.filter((j) => j.id !== job.id);
-          return [job, ...filtered].slice(0, 25);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = url.indexOf(',');
+      const b64 = commaIdx >= 0 ? url.slice(commaIdx + 1) : '';
+      if (b64 && isMountedRef.current) {
+        setRefImagePreview({
+          name: file.name,
+          mimeType: file.type || 'image/png',
+          dataBase64: b64,
+          dataUrl: url,
         });
-
-        setActiveQueuePosition(job.queuePosition || 0);
-        setActiveEstimatedWaitSec(job.estimatedWaitSec || 0);
-
-        if (job.status === 'queued') {
-          setStage('queued');
-          setStatusMessage(
-            `Queued (#${Math.max(1, job.queuePosition)} in line • ~${Math.max(5, job.estimatedWaitSec)}s estimated wait). Max 2 jobs run at once.`
-          );
-        } else if (job.status === 'processing') {
-          setStage(job.progress >= 45 ? 'voicing' : 'planning');
-          setRenderProgress(job.progress);
-          setStatusMessage(job.stageMessage || 'Generating your video with Multi-AI Studio Engine...');
-        } else if (job.status === 'completed') {
-          await finalizeCompletedJobRender(job);
-        } else if (job.status === 'failed') {
-          setStage('error');
-          setActiveJobId(null);
-          setErrorMsg(
-            job.errorMessage || 'Video generation encountered a temporary error. You can retry below.'
-          );
-          void fetchStudioJobsAndQuota();
-        }
-      } catch {
-        // Keep polling gracefully on transient network hiccup
+        setErrorMsg(null);
       }
     };
+    reader.readAsDataURL(file);
+  };
 
-    void pollOnce();
-    const timer = window.setInterval(pollOnce, 1400);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [activeJobId]);
+  const handleGenerateFreeExplainerVideo = async (promptToSend: string) => {
+    if (isBusy || submittingJob) return;
+    setSubmittingJob(true);
+    setErrorMsg(null);
+    setActiveGeminiJobId(null);
+    setStage('planning');
+    setRenderProgress(5);
+    setStatusMessage('Preparing animated multi-scene storyboard...');
+
+    try {
+      const scenes = buildExplainerScenesForPrompt(promptToSend, videoDuration, language);
+      const vidId = `vid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await synthesizeClipsAndRender({
+        videoId: vidId,
+        topicText: promptToSend,
+        title: promptToSend.slice(0, 120),
+        summary: `Explainer animation (${videoAspectRatio} • ${videoStyle.replace('_', ' ')}) created with Free Explainer Studio.`,
+        scenes,
+        selectedLanguage: language,
+        selectedLength: videoDuration === '5s' ? 'short' : videoDuration === '15s' ? 'detailed' : 'standard',
+        selectedVoice: voice,
+        selectedQuality: quality,
+        selectedAspectRatio: videoAspectRatio,
+        selectedStyle: videoStyle,
+        referenceImageDataUrl: refImagePreview?.dataUrl,
+        enableSubtitles: subtitlesEnabled,
+      });
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setStage('error');
+        setErrorMsg(err?.message || 'Unable to render explainer video in this browser.');
+      }
+    } finally {
+      if (isMountedRef.current) setSubmittingJob(false);
+    }
+  };
 
   const handleGenerateVideo = async (customInstruction?: string) => {
-    const cleanTopic = topic.trim();
-    if (!cleanTopic) {
-      setErrorMsg('Please enter an educational topic or question first.');
+    if (submittingJob || isBusy) return;
+    const promptToSend = customInstruction
+      ? `${topic.trim()} (${customInstruction})`
+      : topic.trim();
+
+    if (promptToSend.length < 3) {
+      setErrorMsg('Please enter a video prompt (at least 3 characters).');
       return;
     }
 
+    if (studioEngine === 'free_explainer') {
+      await handleGenerateFreeExplainerVideo(promptToSend);
+      return;
+    }
+
+    const duplicate = mergedGeminiJobs.find(
+      (j) =>
+        (j.status === 'queued' || j.status === 'processing') &&
+        j.prompt.trim().toLowerCase() === promptToSend.toLowerCase() &&
+        j.aspectRatio === videoAspectRatio &&
+        j.duration === videoDuration &&
+        j.style === videoStyle
+    );
+    if (duplicate) {
+      setActiveGeminiJobId(duplicate.id);
+      setErrorMsg('A matching Gemini video job is already active. Wait for completion or cancel it first.');
+      return;
+    }
+
+    setSubmittingJob(true);
     setErrorMsg(null);
     setStage('queued');
-    setRenderProgress(0);
-    setStatusMessage('Submitting video generation request to queue...');
+    setRenderProgress(10);
+    setStatusMessage('Submitting video job to Gemini Video Studio (gemini-omni-1.2-flash)...');
 
     try {
-      const headers = await getStudioHeaders();
-      const resp = await fetch('/api/studio/jobs', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          topic: cleanTopic,
-          language,
-          length,
-          voice,
-          quality,
-          followUpInstruction: customInstruction,
-        }),
+      const created = await createGeminiVideoJob({
+        prompt: promptToSend,
+        aspectRatio: videoAspectRatio,
+        duration: videoDuration,
+        style: videoStyle,
+        referenceImageBase64: refImagePreview?.dataBase64,
+        referenceImageMimeType: refImagePreview?.mimeType,
       });
-      const parsed = await parseJsonResponseSafe<{
-        accepted?: boolean;
-        job?: ServerVideoJobView;
-        quota?: StudioQuotaInfo;
-        message?: string;
-      }>(resp);
 
-      if (parsed.data?.quota) {
-        setQuotaInfo((prev) => normalizeStudioQuota(parsed.data?.quota, undefined, prev));
-      }
+      if (!isMountedRef.current) return;
+      replaceActiveVideoUrl(null);
+      setActiveRecord(null);
+      setActiveGeminiJobId(created.id);
+      setActiveJobId(created.id);
+      setGeminiJobs((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      setStage(created.status === 'processing' ? 'planning' : 'queued');
+      setRenderProgress(created.progress || 12);
+      setStatusMessage(created.statusMessage || 'Queued for Gemini Video Studio...');
 
-      if (!parsed.ok || !parsed.data?.job) {
-        throw new Error(
-          parsed.data?.message ||
-            parsed.errorMessage ||
-            'Unable to queue video generation request right now.'
-        );
-      }
-
-      const job = parsed.data.job;
-      renderedJobIdsRef.current.delete(job.id);
-      setActiveJobId(job.id);
-      setActiveQueuePosition(job.queuePosition || 0);
-      setActiveEstimatedWaitSec(job.estimatedWaitSec || 0);
-      setStatusMessage(
-        job.status === 'queued'
-          ? `Placed in waiting queue (#${job.queuePosition} • ~${job.estimatedWaitSec}s wait)`
-          : job.stageMessage || 'Starting video generation...'
-      );
-      setJobHistory((prev) => [job, ...prev.filter((j) => j.id !== job.id)].slice(0, 25));
-
-      if (customInstruction) {
-        setFollowUpTweak('');
+      if (isAuthenticated && user?.uid) {
+        void saveAiVideoJobToFirestore(user.uid, created).catch(() => {});
       }
     } catch (err: any) {
+      if (!isMountedRef.current) return;
       setStage('error');
-      setErrorMsg(err?.message || 'Failed to queue explainer video. Please try again.');
+      const msg =
+        err instanceof GeminiClientApiError
+          ? `${err.message} (${err.errorCode})`
+          : err?.message || 'Unable to start Gemini Video Studio job.';
+      setErrorMsg(msg);
+    } finally {
+      if (isMountedRef.current) setSubmittingJob(false);
     }
   };
 
-  const handleRetryJob = async (jobId: string) => {
-    setErrorMsg(null);
+  const handleClearFinishedJobs = async () => {
+    if (clearingJobs) return;
+    setClearingJobs(true);
     try {
-      const headers = await getStudioHeaders();
-      const resp = await fetch(`/api/studio/jobs/${encodeURIComponent(jobId)}/retry`, {
-        method: 'POST',
-        headers,
-      });
-      const parsed = await parseJsonResponseSafe<{
-        accepted?: boolean;
-        job?: ServerVideoJobView;
-        quota?: StudioQuotaInfo;
-        message?: string;
-      }>(resp);
-      if (parsed.data?.quota) {
-        setQuotaInfo((prev) => normalizeStudioQuota(parsed.data?.quota, undefined, prev));
+      const finishedIds = mergedGeminiJobs
+        .filter((j) => j.status === 'completed' || j.status === 'failed' || j.status === 'cancelled')
+        .map((j) => j.id);
+      const res = await clearFinishedGeminiVideoJobs().catch(() => null);
+      if (!isMountedRef.current) return;
+      if (res) {
+        setGeminiJobs(res.jobs);
+      } else {
+        setGeminiJobs((prev) =>
+          prev.filter((j) => j.status === 'queued' || j.status === 'processing')
+        );
       }
-      if (!parsed.ok || !parsed.data?.job) {
-        throw new Error(parsed.data?.message || 'Unable to retry this video job.');
+      const targetUid = user?.uid;
+      if (isAuthenticated && targetUid && finishedIds.length > 0) {
+        await Promise.all(
+          finishedIds.map((id) => deleteAiVideoJobFromFirestore(targetUid, id).catch(() => {}))
+        );
       }
-      renderedJobIdsRef.current.delete(parsed.data.job.id);
-      setActiveJobId(parsed.data.job.id);
-      setStage('queued');
-      setStatusMessage('Retrying video generation job in queue...');
-      setJobHistory((prev) =>
-        [parsed.data!.job!, ...prev.filter((j) => j.id !== parsed.data!.job!.id)].slice(0, 25)
-      );
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Could not retry this video job.');
+      if (activeGeminiJobId && finishedIds.includes(activeGeminiJobId)) {
+        setActiveGeminiJobId(null);
+      }
+    } finally {
+      if (isMountedRef.current) setClearingJobs(false);
     }
+  };
+
+  const handleRetryJob = async (_jobId: string) => {
+    await handleGenerateVideo();
   };
 
   const handleCancelJob = async (jobId: string) => {
     try {
-      const headers = await getStudioHeaders();
-      const resp = await fetch(`/api/studio/jobs/${encodeURIComponent(jobId)}/cancel`, {
-        method: 'POST',
-        headers,
-      });
-      const parsed = await parseJsonResponseSafe<{
-        cancelled?: boolean;
-        job?: ServerVideoJobView;
-        quota?: StudioQuotaInfo;
-      }>(resp);
-      if (parsed.data?.quota) {
-        setQuotaInfo((prev) => normalizeStudioQuota(parsed.data?.quota, undefined, prev));
+      const cancelled = await cancelGeminiVideoJob(jobId);
+      if (isMountedRef.current) {
+        setGeminiJobs((prev) => [cancelled, ...prev.filter((p) => p.id !== cancelled.id)]);
+        if (activeGeminiJobId === jobId) {
+          setStage('idle');
+          setStatusMessage('Video generation cancelled.');
+        }
+        if (isAuthenticated && user?.uid) {
+          void saveAiVideoJobToFirestore(user.uid, cancelled).catch(() => {});
+        }
       }
-      if (parsed.data?.job) {
-        setJobHistory((prev) =>
-          [parsed.data!.job!, ...prev.filter((j) => j.id !== parsed.data!.job!.id)].slice(0, 25)
-        );
-      }
+    } catch {
       setActiveJobId(null);
       setStage('idle');
-      setStatusMessage('');
-      setErrorMsg('Video generation cancelled.');
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to cancel video job right now.');
     }
   };
 
   const handleRegenerateSingleScene = async (scene: AiStudioScene) => {
-    if (!activeRecord || isBusy || regeneratingSceneNum !== null) return;
-    setErrorMsg(null);
-    setRegeneratingSceneNum(scene.sceneNumber);
-    try {
-      const authHeaders = await getOptionalFirebaseAuthHeaders();
-      const resp = await fetch('/api/studio/regenerate-scene', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          topic: activeRecord.topic,
-          language: activeRecord.language,
-          sceneNumber: scene.sceneNumber,
-          currentHeading: scene.heading,
-          instruction: followUpTweak.trim(),
-        }),
-      });
-      const parsed = await parseJsonResponseSafe<{ scene?: any; message?: string }>(resp);
-      if (!parsed.ok || !parsed.data?.scene) {
-        throw new Error(parsed.data?.message || 'Unable to regenerate this scene.');
-      }
-      const normalized = normalizeStudioScenes([parsed.data.scene], activeRecord.topic, activeRecord.language)[0];
-      const updatedScenes = activeRecord.scenes.map((sc) =>
-        sc.sceneNumber === scene.sceneNumber ? { ...normalized, sceneNumber: scene.sceneNumber } : sc
-      );
-      await synthesizeClipsAndRender({
-        videoId: activeRecord.id,
-        topicText: activeRecord.topic,
-        title: activeRecord.title,
-        summary: activeRecord.summary,
-        scenes: updatedScenes,
-        selectedLanguage: activeRecord.language,
-        selectedLength: activeRecord.length,
-        selectedVoice: voice,
-        selectedQuality: quality,
-        enableSubtitles: subtitlesEnabled,
-      });
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to regenerate scene.');
-    } finally {
-      setRegeneratingSceneNum(null);
-    }
+    await handleGenerateVideo(`Focus on Scene ${scene.sceneNumber}: ${scene.heading}`);
   };
 
   const handlePreviewSceneAudio = (scene: AiStudioScene) => {
@@ -877,12 +875,14 @@ export const AiStudioView: React.FC = () => {
 
   const handleLoadSavedVideo = async (record: AiStudioVideoRecord) => {
     setErrorMsg(null);
+    setActiveGeminiJobId(null);
     setActiveRecord(record);
     setTopic(record.topic);
     setLanguage(record.language);
     setLength(record.length);
     setVoice(record.voice);
     if (record.quality) setQuality(record.quality);
+    if (record.aspectRatio) setVideoAspectRatio(record.aspectRatio);
 
     try {
       const cachedBlob = await loadStudioVideoBlob(record.id);
@@ -908,6 +908,7 @@ export const AiStudioView: React.FC = () => {
         selectedLength: record.length,
         selectedVoice: record.voice,
         selectedQuality: record.quality || quality,
+        selectedAspectRatio: record.aspectRatio || videoAspectRatio,
         enableSubtitles: subtitlesEnabled,
       });
     } catch (err: any) {
@@ -1109,33 +1110,46 @@ export const AiStudioView: React.FC = () => {
           <div className="space-y-2 max-w-2xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-xs font-bold">
               <Video className="w-3.5 h-3.5 text-fuchsia-300" />
-              <span>NAXORA AI STUDIO • 9:16 Educational Video Engine</span>
+              <span>NEXORA AI VIDEO STUDIO • Free Explainer Studio + Cloud Gemini Omni</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-              NAXORA AI STUDIO
+              AI Video Studio
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Turn any Physics, Chemistry, Biology, or Math question into a playable 9:16 portrait explainer video with animated vector diagrams, subtitles, and AI voice-over.
+              Render playable 16:9 and 9:16 animated explainer WebM videos free without billing, or submit paid-tier jobs to Cloud Gemini (<code className="font-mono text-indigo-200">gemini-omni-1.2-flash</code>).
             </p>
           </div>
           <div className="flex flex-wrap gap-2 text-[11px] font-bold">
             <span
-              data-testid="studio-concurrency-badge"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 tabular-nums"
+              data-testid="studio-coming-soon-badge"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border ${
+                studioEngine === 'free_explainer'
+                  ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                  : geminiStatus?.services?.video?.status === 'ready'
+                    ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                    : geminiStatus?.services?.video?.status === 'error' || geminiStatus?.services?.video?.tierBlocked
+                      ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                      : geminiStatus?.services?.video?.status === 'disabled'
+                        ? 'bg-slate-500/20 border-slate-400/40 text-slate-200'
+                        : 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+              }`}
             >
-              <Users className="w-3.5 h-3.5 text-cyan-300" />
-              Active Slots: {quotaInfo.activeCount}/{quotaInfo.maxConcurrent}
-              {quotaInfo.queuedCount > 0 ? ` (${quotaInfo.queuedCount} queued)` : ''}
-            </span>
-            <span
-              data-testid="studio-quota-badge"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 tabular-nums"
-            >
-              <Clock className="w-3.5 h-3.5 text-amber-300" />
-              Daily Allowance: {quotaInfo.remainingToday}/{quotaInfo.dailyLimit} left
-            </span>
-            <span className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15">
-              Multi-AI Studio Engine
+              <Clock className="w-3.5 h-3.5" />
+              <span>
+                {studioEngine === 'free_explainer'
+                  ? 'Free Explainer Studio Ready'
+                  : !geminiStatus
+                    ? 'Checking Cloud Video...'
+                    : geminiStatus.services?.video?.status === 'ready'
+                      ? `Cloud Omni Ready (${quotaInfo.activeCount}/${quotaInfo.maxConcurrent} slots)`
+                      : geminiStatus.services?.video?.requiresPaidTier || geminiStatus.services?.video?.tierBlocked
+                        ? 'Cloud Paid Tier Required'
+                        : geminiStatus.services?.video?.status === 'error'
+                          ? 'Cloud Video Unavailable'
+                          : geminiStatus.services?.video?.status === 'disabled'
+                            ? 'Paused by Admin'
+                            : 'Gemini API Key Required'}
+              </span>
             </span>
             <button
               type="button"
@@ -1151,24 +1165,151 @@ export const AiStudioView: React.FC = () => {
 
       {/* Main Studio Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_390px] gap-6 items-start">
-        {/* Left: Prompt Builder, Pipeline & Storyboard */}
+        {/* Left: Prompt Builder, Reference Image, Controls & Pipeline */}
         <div className="space-y-6">
           <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
+            {/* Engine Selector */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200/70 dark:border-slate-800">
+              <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                Video Rendering Engine
+              </span>
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold">
+                <button
+                  type="button"
+                  data-testid="video-engine-free"
+                  disabled={isBusy || submittingJob}
+                  onClick={() => {
+                    setStudioEngine('free_explainer');
+                    setErrorMsg(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                    studioEngine === 'free_explainer'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  Free Explainer Studio (No Billing)
+                </button>
+                <button
+                  type="button"
+                  data-testid="video-engine-cloud"
+                  disabled={isBusy || submittingJob}
+                  onClick={() => {
+                    setStudioEngine('cloud_omni');
+                    setErrorMsg(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                    studioEngine === 'cloud_omni'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  Cloud Gemini Omni (Paid Tier)
+                </button>
+              </div>
+            </div>
+
+            {studioEngine === 'cloud_omni' &&
+              (!geminiStatus?.keyConfigured ||
+                geminiStatus?.services?.video?.requiresPaidTier ||
+                geminiStatus?.services?.video?.tierBlocked) && (
+                <div
+                  data-testid="video-cloud-tier-disclosure"
+                  className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-start gap-2.5 flex-1 min-w-[200px]">
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <p className="text-amber-900 dark:text-amber-100 leading-relaxed">
+                      {!geminiStatus?.keyConfigured
+                        ? 'GEMINI_API_KEY is not configured for cloud Omni video jobs. Use Free Explainer Studio for instant playable WebM videos.'
+                        : 'Cloud Gemini Omni (gemini-omni-1.2-flash) requires a paid-tier or billing-enabled Gemini project. Use Free Explainer Studio for zero-cost animated explainer videos.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudioEngine('free_explainer');
+                      setErrorMsg(null);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0 cursor-pointer"
+                  >
+                    Use Free Explainer Studio
+                  </button>
+                </div>
+              )}
+
             <div className="space-y-2">
               <label
                 htmlFor="studio-topic-input"
                 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block"
               >
-                Topic or Educational Question
+                Video Prompt (Text-to-Video or Image-to-Video)
               </label>
               <textarea
                 id="studio-topic-input"
+                data-testid="video-studio-prompt-input"
                 rows={3}
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
-                placeholder="e.g. Why does a rocket fly in a particular direction?"
+                placeholder="Describe a physics demonstration, historical timeline, or educational animation..."
                 className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 resize-none"
               />
+            </div>
+
+            {/* Optional Reference Image for Image-to-Video */}
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+              <div className="flex items-center gap-3 min-w-0">
+                {refImagePreview ? (
+                  <img
+                    src={refImagePreview.dataUrl}
+                    alt={refImagePreview.name}
+                    className="w-12 h-12 rounded-xl object-cover border border-indigo-400/50 shrink-0"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                    <ImageIcon className="w-5 h-5" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate">
+                    {refImagePreview
+                      ? `Image-to-Video: ${refImagePreview.name}`
+                      : 'Optional Reference Image (Image-to-Video)'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {refImagePreview
+                      ? 'Gemini will animate from this reference frame.'
+                      : 'Upload PNG/JPG/WEBP to animate a diagram or scene.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  ref={refImageInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/jpg,image/webp"
+                  className="hidden"
+                  onChange={handleSelectReferenceImage}
+                />
+                <button
+                  type="button"
+                  onClick={() => refImageInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{refImagePreview ? 'Replace' : 'Upload Image'}</span>
+                </button>
+                {refImagePreview && (
+                  <button
+                    type="button"
+                    aria-label="Remove reference image"
+                    onClick={() => setRefImagePreview(null)}
+                    className="p-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Topic Presets */}
@@ -1181,7 +1322,7 @@ export const AiStudioView: React.FC = () => {
                   <button
                     key={preset}
                     type="button"
-                    disabled={isBusy}
+                    disabled={submittingJob}
                     onClick={() => setTopic(preset)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 ${
                       topic === preset
@@ -1195,250 +1336,181 @@ export const AiStudioView: React.FC = () => {
               </div>
             </div>
 
-            {/* Configuration Selectors */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div>
-                <label
-                  htmlFor="studio-language"
-                  className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5"
-                >
-                  Narration Language
-                </label>
-                <select
-                  id="studio-language"
-                  value={language}
-                  disabled={isBusy}
-                  onChange={(e) => setLanguage(e.target.value as AiStudioLanguage)}
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
-                >
-                  {STUDIO_LANGUAGE_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="studio-length"
-                  className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5"
-                >
-                  Video Length
-                </label>
-                <select
-                  id="studio-length"
-                  value={length}
-                  disabled={isBusy}
-                  onChange={(e) => setLength(e.target.value as AiStudioLength)}
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
-                >
-                  {(Object.keys(STUDIO_LENGTH_PRESETS) as AiStudioLength[]).map((key) => (
-                    <option key={key} value={key}>
-                      {STUDIO_LENGTH_PRESETS[key].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="studio-voice"
-                  className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5"
-                >
-                  AI Narrator Voice
-                </label>
-                <select
-                  id="studio-voice"
-                  value={voice}
-                  disabled={isBusy}
-                  onChange={(e) => setVoice(e.target.value as AiStudioVoice)}
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
-                >
-                  {STUDIO_VOICES.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label} — {v.tone}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="studio-quality"
-                  className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5"
-                >
-                  Export Quality
-                </label>
-                <select
-                  id="studio-quality"
-                  data-testid="studio-quality-select"
-                  value={quality}
-                  disabled={isBusy}
-                  onChange={(e) => setQuality(e.target.value as AiStudioQuality)}
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
-                >
-                  {(Object.keys(STUDIO_QUALITY_PRESETS) as AiStudioQuality[]).map((qKey) => (
-                    <option key={qKey} value={qKey}>
-                      {STUDIO_QUALITY_PRESETS[qKey].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
+            {/* Gemini Video Studio Selectors */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5">
-                  On-Screen Subtitles
+                  Aspect Ratio
                 </span>
-                <button
-                  type="button"
-                  data-testid="studio-subtitles-toggle"
-                  disabled={isBusy}
-                  onClick={() => setSubtitlesEnabled((s) => !s)}
-                  className={`w-full p-2.5 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
-                    subtitlesEnabled
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                  }`}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['16:9', '9:16'] as const).map((ar) => (
+                    <button
+                      key={ar}
+                      type="button"
+                      data-testid={`video-aspect-${ar}`}
+                      onClick={() => setVideoAspectRatio(ar)}
+                      className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                        videoAspectRatio === ar
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {ar === '16:9' ? '16:9 Wide' : '9:16 Vertical'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="gemini-video-duration"
+                  className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5"
                 >
-                  {subtitlesEnabled ? 'Subtitles: ON' : 'Subtitles: OFF'}
-                </button>
+                  Duration
+                </label>
+                <select
+                  id="gemini-video-duration"
+                  data-testid="video-duration-select"
+                  value={videoDuration}
+                  onChange={(e) => setVideoDuration(e.target.value as AiVideoDurationOption)}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
+                >
+                  <option value="5s">5 seconds</option>
+                  <option value="8s">8 seconds</option>
+                  <option value="10s">10 seconds</option>
+                  <option value="15s">15 seconds</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="gemini-video-style"
+                  className="text-xs font-bold text-slate-500 dark:text-slate-400 block mb-1.5"
+                >
+                  Visual Style
+                </label>
+                <select
+                  id="gemini-video-style"
+                  data-testid="video-style-select"
+                  value={videoStyle}
+                  onChange={(e) => setVideoStyle(e.target.value as AiVideoStyleOption)}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
+                >
+                  <option value="educational">Educational Diagram</option>
+                  <option value="cinematic">Cinematic Science</option>
+                  <option value="3d_animation">3D Animation</option>
+                  <option value="realistic">Realistic Lab</option>
+                  <option value="anime">Anime Storyboard</option>
+                </select>
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => handleGenerateVideo()}
-              className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 hover:opacity-95 text-white font-extrabold text-sm shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
-            >
-              {isBusy ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>{statusMessage || 'Generating explainer video...'}</span>
-                </>
-              ) : (
-                <>
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                data-testid="video-studio-generate-btn"
+                disabled={submittingJob || isBusy}
+                onClick={() => void handleGenerateVideo()}
+                className="flex-1 min-w-[200px] py-3.5 px-5 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 hover:opacity-95 text-white font-extrabold text-sm shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
+              >
+                {submittingJob || isBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
                   <Wand2 className="w-4 h-4" />
-                  <span>Generate 9:16 Explainer Video</span>
-                </>
-              )}
-            </button>
+                )}
+                <span>
+                  {submittingJob || isBusy
+                    ? studioEngine === 'free_explainer'
+                      ? `Rendering ${videoAspectRatio} Video (${renderProgress}%)...`
+                      : 'Starting Gemini Video Job...'
+                    : studioEngine === 'free_explainer'
+                      ? `Generate Free ${videoAspectRatio} Explainer Video`
+                      : refImagePreview
+                        ? 'Generate Image-to-Video with Gemini'
+                        : 'Generate AI Video with Gemini'}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="open-studio-image-editor-top"
+                onClick={() => openStudyVisualEditor(0)}
+                className="px-4 py-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Crop className="w-4 h-4" />
+                <span>Edit Study Visual</span>
+              </button>
+            </div>
 
-            {/* Stage Progress Stepper */}
-            {stage !== 'idle' && (
+            {isBusy && studioEngine === 'free_explainer' && (
+              <div
+                data-testid="free-video-render-progress"
+                className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2"
+              >
+                <div className="flex items-center justify-between text-xs font-bold text-indigo-600 dark:text-indigo-300">
+                  <span>{statusMessage || 'Rendering WebM explainer video...'}</span>
+                  <span className="tabular-nums">{renderProgress}%</span>
+                </div>
+                <progress
+                  value={Math.max(4, renderProgress)}
+                  max={100}
+                  aria-label="Free video render progress"
+                  className="w-full h-2 rounded-full overflow-hidden accent-emerald-600"
+                />
+              </div>
+            )}
+
+            {errorMsg && (
+              <div
+                role="alert"
+                data-testid="video-studio-error-alert"
+                className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-start gap-2 flex-1 min-w-[200px]">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+                {studioEngine === 'cloud_omni' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudioEngine('free_explainer');
+                      setErrorMsg(null);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                  >
+                    Switch to Free Explainer Studio
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Active Gemini Video Job Progress */}
+            {activeGeminiJob && (activeGeminiJob.status === 'queued' || activeGeminiJob.status === 'processing') && (
               <div
                 data-testid="studio-job-status-panel"
-                className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3"
+                className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5"
               >
-                {stage === 'queued' && (
-                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-800 dark:text-amber-200">
-                    <span className="inline-flex items-center gap-2">
-                      <Hourglass className="w-4 h-4 animate-pulse shrink-0" />
-                      <span>
-                        In Waiting Queue (Position #{Math.max(1, activeQueuePosition)}) • Est. wait ~
-                        {Math.max(5, activeEstimatedWaitSec)}s
-                      </span>
+                <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                  <span className="inline-flex items-center gap-2 text-indigo-600 dark:text-indigo-300">
+                    <Hourglass className="w-4 h-4 animate-pulse" />
+                    <span>
+                      {activeGeminiJob.statusMessage || 'Processing Gemini Omni video...'} ({activeGeminiJob.progress}%)
                     </span>
-                    <div className="flex items-center gap-2">
-                      <span className="tabular-nums text-[11px]">
-                        {quotaInfo.activeCount}/{quotaInfo.maxConcurrent} slots running
-                      </span>
-                      {activeJobId && (
-                        <button
-                          type="button"
-                          onClick={() => void handleCancelJob(activeJobId)}
-                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-bold">
-                  {[
-                    { key: 'queued', label: '1. Queue Slot' },
-                    { key: 'planning', label: '2. Script Plan' },
-                    { key: 'voicing', label: '3. AI Voice' },
-                    { key: 'rendering', label: '4. 9:16 Render' },
-                    { key: 'ready', label: '5. Ready' },
-                  ].map((step) => {
-                    const order = ['queued', 'planning', 'voicing', 'rendering', 'saving', 'ready'];
-                    const currIdx = order.indexOf(stage);
-                    const stepIdx = order.indexOf(step.key);
-                    const isDone = stage === 'ready' || currIdx > stepIdx;
-                    const isCurrent =
-                      stage === step.key || (stage === 'saving' && step.key === 'rendering');
-                    return (
-                      <div
-                        key={step.key}
-                        className={`px-3 py-2 rounded-xl border flex items-center gap-1.5 ${
-                          isDone
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-                            : isCurrent
-                            ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 text-indigo-700 dark:text-indigo-200'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-400'
-                        }`}
-                      >
-                        {isDone ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        ) : (
-                          <Sparkles className={`w-3.5 h-3.5 shrink-0 ${isCurrent ? 'animate-pulse' : ''}`} />
-                        )}
-                        <span className="truncate">{step.label}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {(stage === 'rendering' || stage === 'planning' || stage === 'voicing') && (
-                  <div className="space-y-1">
-                    <div className="flex justify-between items-center text-[11px] font-bold text-slate-500 dark:text-slate-400 gap-2">
-                      <span>{statusMessage || 'Processing frames & audio'}</span>
-                      <div className="flex items-center gap-2">
-                        <span>{Math.max(5, Math.round(renderProgress))}%</span>
-                        {activeJobId && (stage === 'planning' || stage === 'voicing') && (
-                          <button
-                            type="button"
-                            onClick={() => void handleCancelJob(activeJobId)}
-                            className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 text-[10px] font-bold cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <progress
-                      value={Math.max(5, renderProgress)}
-                      max={100}
-                      aria-label="Video rendering progress"
-                      className="w-full h-2 rounded-full overflow-hidden accent-indigo-600"
-                    />
-                  </div>
-                )}
-
-                {errorMsg && (
-                  <div
-                    role="alert"
-                    className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2"
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelJob(activeGeminiJob.id)}
+                    className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 text-[11px] font-bold cursor-pointer"
                   >
-                    <div className="flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                      <span>{errorMsg}</span>
-                    </div>
-                    {jobHistory[0]?.status === 'failed' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRetryJob(jobHistory[0].id)}
-                        className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
-                      >
-                        Retry
-                      </button>
-                    )}
-                  </div>
-                )}
+                    Cancel
+                  </button>
+                </div>
+                <progress
+                  value={Math.max(5, activeGeminiJob.progress)}
+                  max={100}
+                  aria-label="Gemini video progress"
+                  className="w-full h-2 rounded-full overflow-hidden accent-indigo-600"
+                />
               </div>
             )}
           </div>
@@ -1568,29 +1640,78 @@ export const AiStudioView: React.FC = () => {
           )}
         </div>
 
-        {/* Right: 9:16 Video Player & My Videos Library */}
+        {/* Right: Video Preview Player & My Videos Library */}
         <div className="space-y-6">
           <div className="p-5 rounded-3xl bg-slate-950 text-white border border-slate-800 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-bold text-indigo-300">
                 <Film className="w-4 h-4" />
-                <span>9:16 Preview Player</span>
-              </div>
-              {activeRecord && (
-                <span className="px-2 py-0.5 rounded-md bg-white/10 text-[10px] font-bold">
-                  {activeRecord.durationSec}s • {activeRecord.voice}
+                <span>
+                  {activeGeminiJob?.videoUrl
+                    ? `Gemini Video (${activeGeminiJob.aspectRatio})`
+                    : activeVideoUrl
+                      ? 'Saved Video Preview'
+                      : `${videoAspectRatio} Video Preview`}
                 </span>
+              </div>
+              {activeGeminiJob?.status === 'completed' ? (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                  {activeGeminiJob.duration} • {activeGeminiJob.style}
+                </span>
+              ) : (
+                activeRecord && (
+                  <span className="px-2 py-0.5 rounded-md bg-white/10 text-[10px] font-bold">
+                    {activeRecord.durationSec}s • {activeRecord.voice}
+                  </span>
+                )
               )}
             </div>
 
-            {activeVideoUrl ? (
+            {activeGeminiJob?.status === 'completed' && activeGeminiJob.videoUrl ? (
+              <div className="space-y-3">
+                <video
+                  controls
+                  playsInline
+                  src={activeGeminiJob.videoUrl}
+                  data-testid="studio-video-player"
+                  className={`w-full mx-auto rounded-2xl bg-black border border-white/15 shadow-lg ${
+                    activeGeminiJob.aspectRatio === '9:16'
+                      ? 'max-w-[280px] aspect-[9/16]'
+                      : 'aspect-[16/9]'
+                  }`}
+                />
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href={activeGeminiJob.downloadUrl || activeGeminiJob.videoUrl}
+                    download={`nexora-gemini-${activeGeminiJob.id}.mp4`}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download MP4</span>
+                  </a>
+                  <button
+                    type="button"
+                    disabled={submittingJob}
+                    onClick={() => void handleGenerateVideo()}
+                    className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Regenerate</span>
+                  </button>
+                </div>
+              </div>
+            ) : activeVideoUrl ? (
               <div className="space-y-3">
                 <video
                   controls
                   playsInline
                   src={activeVideoUrl}
                   data-testid="studio-video-player"
-                  className="w-full max-w-[280px] aspect-[9/16] mx-auto rounded-2xl bg-black border border-white/15 shadow-lg"
+                  className={`w-full mx-auto rounded-2xl bg-black border border-white/15 shadow-lg ${
+                    (activeRecord?.aspectRatio || videoAspectRatio) === '9:16'
+                      ? 'max-w-[280px] aspect-[9/16]'
+                      : 'aspect-[16/9]'
+                  }`}
                 />
                 <a
                   href={activeVideoUrl}
@@ -1605,13 +1726,21 @@ export const AiStudioView: React.FC = () => {
                 </a>
               </div>
             ) : (
-              <div className="w-full max-w-[280px] aspect-[9/16] mx-auto rounded-2xl border border-dashed border-slate-700 bg-slate-900/70 flex flex-col items-center justify-center p-6 text-center space-y-3">
-                <div className="w-14 h-14 rounded-2xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center">
-                  <Video className="w-7 h-7" />
+              <div
+                className={`w-full mx-auto rounded-2xl border border-dashed border-slate-700 bg-slate-900/70 flex flex-col items-center justify-center p-6 text-center space-y-3 ${
+                  videoAspectRatio === '9:16' ? 'max-w-[280px] aspect-[9/16]' : 'aspect-[16/9]'
+                }`}
+              >
+                <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center">
+                  <Video className="w-6 h-6" />
                 </div>
-                <p className="text-sm font-bold text-slate-200">Ready to Create</p>
+                <p className="text-sm font-bold text-slate-200">
+                  {studioEngine === 'free_explainer' ? 'Explainer Video Preview' : 'Gemini Video Preview'}
+                </p>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Enter a concept on the left and click Generate to produce a playable 9:16 explainer video with narration.
+                  {studioEngine === 'free_explainer'
+                    ? `Enter a prompt on the left and click Generate Free ${videoAspectRatio} Explainer Video (${videoDuration}).`
+                    : `Enter a prompt on the left and click Generate AI Video with Gemini (${videoAspectRatio}, ${videoDuration}).`}
                 </p>
                 <button
                   type="button"
@@ -1706,7 +1835,7 @@ export const AiStudioView: React.FC = () => {
             )}
           </div>
 
-          {/* Generation Queue & Job History */}
+          {/* Gemini Video Jobs Queue & History */}
           <div
             data-testid="studio-job-history-panel"
             className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3"
@@ -1714,84 +1843,111 @@ export const AiStudioView: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <History className="w-4 h-4 text-indigo-500" />
-                <span>My Generation Queue &amp; History ({jobHistory.length})</span>
+                <span>Gemini Video Jobs ({mergedGeminiJobs.length})</span>
               </h3>
-              <button
-                type="button"
-                onClick={() => void fetchStudioJobsAndQuota()}
-                aria-label="Refresh video queue"
-                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {mergedGeminiJobs.some(
+                  (j) => j.status === 'completed' || j.status === 'failed' || j.status === 'cancelled'
+                ) && (
+                  <button
+                    type="button"
+                    data-testid="clear-finished-video-jobs-btn"
+                    disabled={clearingJobs}
+                    onClick={() => void handleClearFinishedJobs()}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    {clearingJobs ? 'Clearing...' : 'Clear Finished'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void fetchStudioJobsAndQuota()}
+                  aria-label="Refresh video queue"
+                  className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
-            {jobHistory.length === 0 ? (
+            {mergedGeminiJobs.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
-                Your queued, active, completed, and failed video jobs appear here. Max 2 run simultaneously across users.
+                Your queued, active, completed, and failed Gemini video jobs appear here. Max 2 run simultaneously per user.
               </p>
             ) : (
               <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                {jobHistory.map((job) => (
+                {mergedGeminiJobs.map((job) => (
                   <div
                     key={job.id}
                     data-testid={`studio-job-row-${job.id}`}
-                    className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5"
+                    className={`p-3 rounded-2xl border space-y-1.5 ${
+                      activeGeminiJob?.id === job.id
+                        ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-300 dark:border-indigo-700'
+                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <p className="text-xs font-bold text-slate-900 dark:text-slate-100 line-clamp-1">
-                        {job.topic}
+                        {job.prompt}
                       </p>
                       <span
                         className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase shrink-0 ${
                           job.status === 'completed'
                             ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                             : job.status === 'failed'
-                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
-                            : job.status === 'processing'
-                            ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
-                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                              ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                              : job.status === 'processing'
+                                ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
                         }`}
                       >
-                        {job.status === 'queued'
-                          ? `Queued #${Math.max(1, job.queuePosition)}`
-                          : job.status === 'processing'
-                          ? `${job.progress}%`
-                          : job.status}
+                        {job.status === 'processing' ? `${job.progress}%` : job.status}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                      {job.errorMessage || job.stageMessage}
+                      {job.errorMessage || job.statusMessage || `${job.aspectRatio} • ${job.duration} • ${job.style}`}
                     </p>
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <span className="text-[10px] text-slate-400 tabular-nums">
-                        {new Date(job.createdAtMs).toLocaleTimeString()}
-                        {job.retryCount > 0 ? ` • Retry #${job.retryCount}` : ''}
+                        {new Date(job.createdAtMs).toLocaleTimeString()} • {job.aspectRatio}
                       </span>
                       <div className="flex items-center gap-1.5">
-                        {job.status === 'failed' && (
+                        {(job.status === 'queued' || job.status === 'processing') && (
                           <button
                             type="button"
-                            data-testid={`retry-job-${job.id}`}
-                            onClick={() => void handleRetryJob(job.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer"
+                            onClick={() => void handleCancelJob(job.id)}
+                            className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
                           >
-                            <RefreshCw className="w-3 h-3" />
-                            <span>Retry</span>
+                            Cancel
                           </button>
                         )}
-                        {job.status === 'completed' && job.result && (
+                        {job.status === 'completed' && job.videoUrl && (
                           <button
                             type="button"
-                            disabled={isBusy}
                             onClick={() => {
-                              renderedJobIdsRef.current.delete(job.id);
-                              void finalizeCompletedJobRender(job);
+                              replaceActiveVideoUrl(null);
+                              setActiveGeminiJobId(job.id);
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer"
                           >
                             <Play className="w-3 h-3" />
-                            <span>Render</span>
+                            <span>Watch</span>
+                          </button>
+                        )}
+                        {isAuthenticated && user?.uid && (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') && (
+                          <button
+                            type="button"
+                            aria-label={`Delete video job ${job.id}`}
+                            onClick={() => {
+                              const targetUid = user.uid;
+                              setGeminiJobs((prev) => prev.filter((p) => p.id !== job.id));
+                              if (targetUid) {
+                                void deleteAiVideoJobFromFirestore(targetUid, job.id).catch(() => {});
+                              }
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>

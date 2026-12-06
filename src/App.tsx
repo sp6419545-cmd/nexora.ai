@@ -33,9 +33,12 @@ import { GamingZoneView } from './components/chess/GamingZoneView';
 import { SettingsView } from './components/settings/SettingsView';
 import { AiToolsHubView } from './components/aitools/AiToolsHubView';
 import { BioLabView } from './components/biolab/BioLabView';
+import { CodingStudioView } from './components/coding/CodingStudioView';
+import { GoogleSlidesStudioView } from './components/slides/GoogleSlidesStudioView';
 import { UserProfileHubView } from './components/xpstore/UserProfileHubView';
 import { BottomTaskbar } from './components/layout/BottomTaskbar';
 import { FounderFooter } from './components/common/FounderFooter';
+import { OfflineIndicator } from './components/common/OfflineIndicator';
 import { getRewardVisualStyles } from './utils/xpStoreUtils';
 import { formatSuspensionRemaining, isOwnerSuperAdminEmail } from './utils/adminUserUtils';
 import { Sparkles, Shield, ShieldAlert, LogIn, Zap, X } from 'lucide-react';
@@ -74,19 +77,28 @@ const AppContent: React.FC = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Auth Loading Screen
+  // Auth Loading / Branded Splash Screen
   if (authLoading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#0B132B] text-white">
-        <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-indigo-500 via-purple-500 to-pink-500 flex items-center justify-center shadow-2xl shadow-indigo-500/40 animate-bounce">
-          <Sparkles className="w-8 h-8 text-white" />
-        </div>
-        <h2 className="mt-6 font-extrabold text-2xl tracking-tight bg-gradient-to-r from-white via-indigo-100 to-purple-200 bg-clip-text text-transparent">
+      <div
+        data-testid="nexora-branded-splash"
+        className="min-h-screen flex flex-col items-center justify-center bg-[#0B132B] text-white px-6 select-none"
+      >
+        <img
+          src="/pwa-192x192.png"
+          alt="NEXORA AI"
+          width={84}
+          height={84}
+          className="rounded-3xl shadow-2xl shadow-indigo-500/30"
+        />
+        <h2 className="mt-5 font-extrabold text-2xl tracking-tight text-white">
           NEXORA AI
         </h2>
-        <p className="mt-2 text-xs font-semibold text-indigo-300/80 flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-          <span>Synchronizing Firebase Authentication & Firestore...</span>
+        <p className="mt-1 text-xs font-semibold tracking-wide text-indigo-300">
+          Learn Smarter • Achieve More
+        </p>
+        <p className="mt-4 text-xs font-medium text-slate-300">
+          Synchronizing Firebase Authentication &amp; Firestore...
         </p>
       </div>
     );
@@ -223,6 +235,10 @@ const AppContent: React.FC = () => {
         return <LeaderboardView />;
       case 'aitools':
         return <AiToolsHubView />;
+      case 'coding':
+        return <CodingStudioView />;
+      case 'googleslides':
+        return <GoogleSlidesStudioView />;
       case 'settings':
         return <SettingsView />;
       case 'admin':
@@ -331,6 +347,7 @@ const AppContent: React.FC = () => {
       )}
 
       <BottomTaskbar />
+      <OfflineIndicator />
       <GlobalSearchModal />
       <AuthModal />
     </div>

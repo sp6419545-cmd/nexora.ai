@@ -25,6 +25,8 @@ import {
   User,
   Dna,
   Image as ImageIcon,
+  Code2,
+  Presentation,
 } from 'lucide-react';
 import { useApp, MainView } from '../../context/AppContext';
 import {
@@ -128,9 +130,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed, onCloseMobile }) =>
           badge: pendingChessInvites.length > 0 ? `${pendingChessInvites.length} Invite` : 'Play',
         },
         { id: 'workspace', targetView: 'workspace', label: 'AI Study Workspace', icon: Sparkles },
+        { id: 'coding', targetView: 'coding', label: 'Coding Studio', icon: Code2, badge: 'IDE' },
         { id: 'testseries', targetView: 'testseries', label: 'NTA Test Series', icon: FileCheck2 },
         { id: 'studio', targetView: 'studio', label: 'NAXORA AI STUDIO', icon: Video, badge: 'New' },
         { id: 'imagestudio', targetView: 'imagestudio', label: 'AI Image Studio', icon: ImageIcon, badge: 'Pro' },
+        { id: 'googleslides', targetView: 'googleslides', label: 'Google Slides', icon: Presentation, badge: 'Slides' },
         { id: 'biolab', targetView: 'biolab', label: 'BIO LAB', icon: Dna, badge: 'Lab' },
         { id: 'labs', targetView: 'labs', label: 'Physics & Chem Lab', icon: Atom },
         { id: 'mathlab', targetView: 'mathlab', label: 'Mathematics Lab', icon: Binary },
@@ -176,7 +180,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed, onCloseMobile }) =>
     <aside
       aria-label="Primary sidebar navigation"
       className={`fixed md:relative top-16 md:top-auto bottom-0 left-0 z-40 flex flex-col h-[calc(100vh-4rem)] md:h-full border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 transition-transform md:transition-all duration-200 ease-in-out shrink-0 select-none shadow-2xl md:shadow-none pb-16 ${
-        collapsed ? '-translate-x-full pointer-events-none md:pointer-events-auto md:translate-x-0 md:w-20' : 'translate-x-0 w-64'
+        collapsed ? '-translate-x-full w-64 pointer-events-none md:pointer-events-auto md:translate-x-0 md:w-20' : 'translate-x-0 w-64'
       }`}
     >
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">

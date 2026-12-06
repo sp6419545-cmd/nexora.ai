@@ -17,12 +17,21 @@ import {
   Coins,
   Award,
   Trophy,
+  Grid3X3,
+  Dices,
+  LayoutGrid,
+  Brain,
+  Calculator,
 } from 'lucide-react';
 import { ChessArenaView } from './ChessArenaView';
 import { CarromGameModal } from '../gaming/CarromGameModal';
 import { RacingGameModal } from '../gaming/RacingGameModal';
 import { RunnerGameModal } from '../gaming/RunnerGameModal';
 import { Football3DModal } from '../gaming/Football3DModal';
+import {
+  ArcadeMiniGamesModal,
+  type MiniArcadeGameId,
+} from '../gaming/ArcadeMiniGamesModal';
 import { useApp } from '../../context/AppContext';
 import { GAMING_ACHIEVEMENTS, getDailyGamingMissions } from '../../utils/gamingRewards';
 
@@ -50,6 +59,7 @@ export const GamingZoneView: React.FC = () => {
   const [showRacingModal, setShowRacingModal] = useState(false);
   const [showRunnerModal, setShowRunnerModal] = useState(false);
   const [showFootballModal, setShowFootballModal] = useState(false);
+  const [activeMiniArcadeGame, setActiveMiniArcadeGame] = useState<MiniArcadeGameId | null>(null);
   const [savedRooms, setSavedRooms] = useState<{
     chess?: string | null;
     racing?: string | null;
@@ -134,7 +144,7 @@ export const GamingZoneView: React.FC = () => {
               Gaming Zone &amp; Multiplayer Hall
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Play NEXORA 3D Mini Football, Grandmaster Chess, 2D Circuit Car Racing, 4-Sided Carrom (2–3P), and Neon Endless Runner to earn Coins and XP!
+              Play 3D Mini Football, Grandmaster Chess, Car Racing, Carrom, Endless Runner, Tic-Tac-Toe, Snake &amp; Ladder, Tile Puzzle, STEM Memory, and Math Sprint to earn Coins and XP!
             </p>
           </div>
 
@@ -441,6 +451,126 @@ export const GamingZoneView: React.FC = () => {
             <span>Play Endless Runner</span>
           </button>
         </div>
+
+        {/* Tic-Tac-Toe Card */}
+        <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm hover:border-indigo-500 transition-all flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-500 flex items-center justify-center">
+              <Grid3X3 className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+              Tic-Tac-Toe Arena
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Challenge Easy/Medium/Unbeatable Minimax AI, Local 2-Player, or create an Online Room Code with friends.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="play-tictactoe-btn"
+            onClick={() => setActiveMiniArcadeGame('tictactoe')}
+            className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white font-extrabold text-xs shadow-md hover:opacity-95 flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Play className="w-4 h-4" />
+            <span>Play Tic-Tac-Toe</span>
+          </button>
+        </div>
+
+        {/* Snake & Ladder Card */}
+        <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm hover:border-amber-500 transition-all flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-500 flex items-center justify-center">
+              <Dices className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+              Snake &amp; Ladder
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Classic 10×10 board for 2–4 local players or AI bots. Roll dice, climb ladders, and dodge sneaky snakes!
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="play-snakeladder-btn"
+            onClick={() => setActiveMiniArcadeGame('snakeladder')}
+            className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white font-extrabold text-xs shadow-md hover:opacity-95 flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Play className="w-4 h-4" />
+            <span>Play Snake &amp; Ladder</span>
+          </button>
+        </div>
+
+        {/* Sliding Tile Puzzle Card */}
+        <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm hover:border-sky-500 transition-all flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-sky-500/20 text-sky-500 flex items-center justify-center">
+              <LayoutGrid className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+              Sliding Tile Puzzle
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Solve guaranteed-solvable 3×3 (8-Puzzle) and 4×4 (15-Puzzle) logic grids in minimum moves.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="play-puzzle-btn"
+            onClick={() => setActiveMiniArcadeGame('puzzle')}
+            className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-sky-600 to-blue-600 text-white font-extrabold text-xs shadow-md hover:opacity-95 flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Play className="w-4 h-4" />
+            <span>Play Tile Puzzle</span>
+          </button>
+        </div>
+
+        {/* Memory Challenge Card */}
+        <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm hover:border-fuchsia-500 transition-all flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-fuchsia-500/20 text-fuchsia-500 flex items-center justify-center">
+              <Brain className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+              Memory Challenge
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Match 6, 8, or 10 STEM physics, chemistry &amp; geometry formula pairs in minimum attempts.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="play-memory-btn"
+            onClick={() => setActiveMiniArcadeGame('memory')}
+            className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-fuchsia-600 to-pink-600 text-white font-extrabold text-xs shadow-md hover:opacity-95 flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Play className="w-4 h-4" />
+            <span>Play Memory Match</span>
+          </button>
+        </div>
+
+        {/* Math Challenge Card */}
+        <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm hover:border-teal-500 transition-all flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-teal-500/20 text-teal-500 flex items-center justify-center">
+              <Calculator className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+              Math Sprint
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              60-second timed arithmetic, ICSE algebra &amp; JEE Sprint calculations with combo multipliers!
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="play-math-challenge-btn"
+            onClick={() => setActiveMiniArcadeGame('math_challenge')}
+            className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 text-white font-extrabold text-xs shadow-md hover:opacity-95 flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Play className="w-4 h-4" />
+            <span>Play Math Sprint</span>
+          </button>
+        </div>
       </div>
 
       {/* Daily Missions & Achievements */}
@@ -551,6 +681,13 @@ export const GamingZoneView: React.FC = () => {
             setShowFootballModal(false);
             setActiveFootballRoomId(null);
           }}
+        />
+      )}
+
+      {activeMiniArcadeGame && (
+        <ArcadeMiniGamesModal
+          initialGame={activeMiniArcadeGame}
+          onClose={() => setActiveMiniArcadeGame(null)}
         />
       )}
     </div>

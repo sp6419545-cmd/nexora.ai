@@ -92,6 +92,8 @@ export function computeSubsystemHealthSummaries(input: {
   videoMaxConcurrent?: number;
   videoQueuedCount?: number;
   videoDailyLimit?: number;
+  aiDisabledPhase1?: boolean;
+  offlineIntelligenceActive?: boolean;
 }): SubsystemHealthCard[] {
   const backendCard: SubsystemHealthCard = input.loading && !input.backendReachable
     ? {
@@ -107,7 +109,11 @@ export function computeSubsystemHealthSummaries(input: {
         name: 'Express API Server',
         tone: 'healthy',
         statusLabel: 'Healthy',
-        detail: 'API gateway and SSE streaming routes online',
+        detail: input.offlineIntelligenceActive
+          ? 'API gateway & zero-cost platform endpoints online'
+          : input.aiDisabledPhase1
+          ? 'API gateway and core platform endpoints online'
+          : 'API gateway and SSE streaming routes online',
       }
     : {
         id: 'backend',
@@ -169,7 +175,23 @@ export function computeSubsystemHealthSummaries(input: {
   const usingMultiAiFields = typeof input.multiAiConfigured === 'boolean';
   const activeAiName = usingMultiAiFields ? 'Multi-AI Engine' : 'OpenAI Responses Engine';
 
-  const openAiCard: SubsystemHealthCard = usingMultiAiFields
+  const openAiCard: SubsystemHealthCard = input.offlineIntelligenceActive
+    ? {
+        id: 'openai',
+        name: 'NEXORA Intelligence Engine',
+        tone: 'healthy',
+        statusLabel: 'Active (Offline-First)',
+        detail: '10 local modules active (Book Intelligence, 340+ Bank, STEM & Bio solvers — zero external keys)',
+      }
+    : input.aiDisabledPhase1
+    ? {
+        id: 'openai',
+        name: 'AI Tutor & Reasoning',
+        tone: 'setup_pending',
+        statusLabel: 'Coming Soon (Phase 2)',
+        detail: 'External AI APIs disabled for Phase 1 deployment preparation',
+      }
+    : usingMultiAiFields
     ? input.multiAiConfigured
       ? {
           id: 'openai',
@@ -217,8 +239,23 @@ export function computeSubsystemHealthSummaries(input: {
         detail: 'Latest OpenAI API request reported a failure',
       };
 
-  const imageCard: SubsystemHealthCard =
-    input.imageGenerationEnabled === false
+  const imageCard: SubsystemHealthCard = input.offlineIntelligenceActive
+    ? {
+        id: 'image_studio',
+        name: 'NEXORA Image Pro',
+        tone: 'healthy',
+        statusLabel: 'Ready (Local + OCR)',
+        detail: 'Local canvas study card editor, image preview & Tesseract OCR extraction active (cloud diffusion offline)',
+      }
+    : input.aiDisabledPhase1
+    ? {
+        id: 'image_studio',
+        name: 'Image Studio Engine',
+        tone: 'setup_pending',
+        statusLabel: 'Coming Soon (Phase 2)',
+        detail: 'External AI image generation paused for Phase 1 deployment',
+      }
+    : input.imageGenerationEnabled === false
       ? {
           id: 'image_studio',
           name: 'Image Studio Engine',
@@ -246,13 +283,29 @@ export function computeSubsystemHealthSummaries(input: {
   const maxC = input.videoMaxConcurrent ?? 2;
   const queued = input.videoQueuedCount ?? 0;
   const limit = input.videoDailyLimit ?? 7;
-  const videoCard: SubsystemHealthCard = {
-    id: 'video_queue',
-    name: 'AI Video Queue',
-    tone: 'healthy',
-    statusLabel: queued > 0 ? `${queued} Queued` : 'Idle / Ready',
-    detail: `${active}/${maxC} workers active • Quota ${limit}/day`,
-  };
+  const videoCard: SubsystemHealthCard = input.offlineIntelligenceActive
+    ? {
+        id: 'video_queue',
+        name: 'Study Storyboards',
+        tone: 'healthy',
+        statusLabel: 'Offline Storyboards Ready',
+        detail: 'Interactive study storyboards active; external cloud video API not required',
+      }
+    : input.aiDisabledPhase1
+    ? {
+        id: 'video_queue',
+        name: 'AI Video Queue',
+        tone: 'setup_pending',
+        statusLabel: 'Coming Soon (Phase 2)',
+        detail: 'External AI video generation disabled in Phase 1',
+      }
+    : {
+        id: 'video_queue',
+        name: 'AI Video Queue',
+        tone: 'healthy',
+        statusLabel: queued > 0 ? `${queued} Queued` : 'Idle / Ready',
+        detail: `${active}/${maxC} workers active • Quota ${limit}/day`,
+      };
 
   return [backendCard, firestoreCard, authCard, openAiCard, imageCard, videoCard];
 }

@@ -7,11 +7,15 @@ import {
   IMAGE_STUDIO_STYLES,
 } from './imageStudioUtils.ts';
 
-test('IMAGE_STUDIO_STYLES covers all 12 core visual styles', () => {
-  assert.equal(IMAGE_STUDIO_STYLES.length, 12);
+test('IMAGE_STUDIO_STYLES covers all 16 visual styles including Gemini Image Pro styles', () => {
+  assert.equal(IMAGE_STUDIO_STYLES.length, 16);
   const ids = IMAGE_STUDIO_STYLES.map((s) => s.id);
   assert.ok(ids.includes('realistic'));
   assert.ok(ids.includes('cinematic'));
+  assert.ok(ids.includes('3d'));
+  assert.ok(ids.includes('educational'));
+  assert.ok(ids.includes('artistic'));
+  assert.ok(ids.includes('cartoon'));
   assert.ok(ids.includes('3d_render'));
   assert.ok(ids.includes('anime'));
   assert.ok(ids.includes('custom'));

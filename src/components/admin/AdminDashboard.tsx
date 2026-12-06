@@ -80,6 +80,7 @@ import {
   updateGameReportStatusAdmin,
 } from '../../services/gameReportService';
 import type { AiUsageSnapshot } from '../../utils/aiRouter';
+import { formatCostStatusLabel } from '../../utils/aiCostMonitor';
 import { parseJsonResponseSafe } from '../../utils/safeJsonFetch';
 import {
   AcademicTrack,
@@ -96,7 +97,14 @@ import {
   NaroxaImageAdminConfig,
   NaroxaImageProviderCapability,
   NaroxaImageProviderId,
+  NexoraModuleId,
 } from '../../types';
+import { ingestDocumentFileInChunks } from '../../utils/bookIntelligence';
+import {
+  NEXORA_MODULE_DEFINITIONS,
+  runNexoraIntelligenceEngine,
+} from '../../utils/nexoraIntelligenceEngine';
+import { MathRenderer } from '../common/MathRenderer';
 import { SUBJECTS, CHAPTERS_DATA } from '../../data/mockData';
 import {
   getCanonicalSubjects,
@@ -181,6 +189,12 @@ export const AdminDashboard: React.FC = () => {
     leaderboardEntries,
     adminXpStoreItems,
     isAuthenticated,
+    indexedBooks,
+    indexedBookChunks,
+    loadingKnowledgeIndex,
+    refreshKnowledgeIndex,
+    adminPublishKnowledgeBook,
+    adminDeleteKnowledgeBook,
   } = useApp();
 
   type AdminPrimarySection =
@@ -339,6 +353,17 @@ export const AdminDashboard: React.FC = () => {
   const [qCorrectIdx, setQCorrectIdx] = useState<number>(0);
   const [qExplanation, setQExplanation] = useState('');
   const [savingQuestion, setSavingQuestion] = useState(false);
+  const [batchQuizJson, setBatchQuizJson] = useState('');
+  const [importingBatchQuiz, setImportingBatchQuiz] = useState(false);
+
+  // ---------------- Super Admin Knowledge & Intelligence Center State ----------------
+  const [kbBookSubject, setKbBookSubject] = useState<SubjectId>('physics');
+  const [kbBookClass, setKbBookClass] = useState<string>('9');
+  const [uploadingKbBook, setUploadingKbBook] = useState(false);
+  const [adminTestModule, setAdminTestModule] = useState<NexoraModuleId>('ai_tutor');
+  const [adminTestPrompt, setAdminTestPrompt] = useState('Solve 2x^2 - 5x + 2 = 0');
+  const [adminTestRunning, setAdminTestRunning] = useState(false);
+  const [adminTestReply, setAdminTestReply] = useState<string | null>(null);
 
   // Registered Students (Cloud Firestore users)
   const [studentsList, setStudentsList] = useState<AdminAccountRow[]>([
@@ -471,100 +496,29 @@ export const AdminDashboard: React.FC = () => {
   >([]);
   const [savingVideoQuota, setSavingVideoQuota] = useState(false);
 
+  const [usageTierMeta, setUsageTierMeta] = useState<{
+    freeTierRequests: number;
+    paidTierRequests: number;
+    imageModel: string;
+    videoModel: string;
+  }>({
+    freeTierRequests: 0,
+    paidTierRequests: 0,
+    imageModel: 'gemini-3.1-flash-lite-image',
+    videoModel: 'gemini-omni-1.2-flash',
+  });
+
   const loadAiUsageStats = async () => {
-    if (!isAuthenticated || !isAdmin || !auth) return;
     setLoadingAiStats(true);
     try {
-      await auth.authStateReady();
-      if (!auth.currentUser) return;
-      let idToken = await auth.currentUser.getIdToken(false);
-      let [diagResp, quotaResp] = await Promise.all([
-        fetch('/api/admin/ai-diagnostics', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        }),
-        fetch('/api/admin/video-quota', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        }),
-      ]);
-      if (diagResp.status === 401 || quotaResp.status === 401) {
-        idToken = await auth.currentUser.getIdToken(true);
-        [diagResp, quotaResp] = await Promise.all([
-          fetch('/api/admin/ai-diagnostics', {
-            headers: { Authorization: `Bearer ${idToken}` },
-          }),
-          fetch('/api/admin/video-quota', {
-            headers: { Authorization: `Bearer ${idToken}` },
-          }),
-        ]);
-      }
-      const parsed = await parseJsonResponseSafe<{
-        usageSummary?: AiUsageSnapshot;
-        diagnostics?: AdminDiagnosticEntry[];
-        totalRecordedErrors?: number;
-      }>(diagResp);
-      if (parsed.ok && parsed.data) {
-        if (parsed.data.usageSummary) setAiUsageStats(parsed.data.usageSummary);
-        if (Array.isArray(parsed.data.diagnostics)) {
-          setSystemDiagnostics(parsed.data.diagnostics);
-        }
-      }
-      const parsedQuota = await parseJsonResponseSafe<{
-        dailyLimit?: number;
-        queue?: { activeCount: number; maxConcurrent: number; queuedCount: number };
-        recentJobs?: any[];
-      }>(quotaResp);
-      if (parsedQuota.ok && parsedQuota.data) {
-        if (typeof parsedQuota.data.dailyLimit === 'number') {
-          setVideoDailyLimit(parsedQuota.data.dailyLimit);
-          setVideoQuotaInput(String(parsedQuota.data.dailyLimit));
-        }
-        if (parsedQuota.data.queue) {
-          setVideoQueueSnapshot(parsedQuota.data.queue);
-        }
-        if (Array.isArray(parsedQuota.data.recentJobs)) {
-          setAdminVideoJobs(parsedQuota.data.recentJobs);
-        }
-      }
-    } catch {
-      // Handled gracefully alongside system status loader
+      await loadNaroxaAdminConfigAndStatus();
     } finally {
       setLoadingAiStats(false);
     }
   };
 
-  const handleSaveVideoDailyQuota = async (targetLimit?: number) => {
-    if (!isAuthenticated || !isAdmin || !auth.currentUser) return;
-    const rawNum = Number(targetLimit ?? videoQuotaInput);
-    if (!Number.isFinite(rawNum)) {
-      showError('Please enter a valid daily limit between 1 and 30.');
-      return;
-    }
-    const clamped = Math.max(1, Math.min(30, Math.round(rawNum)));
-    setSavingVideoQuota(true);
-    try {
-      const idToken = await auth.currentUser.getIdToken(false);
-      const resp = await fetch('/api/admin/video-quota', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ dailyLimit: clamped }),
-      });
-      const parsed = await parseJsonResponseSafe<{ dailyLimit?: number; message?: string }>(resp);
-      if (!parsed.ok) {
-        throw new Error(parsed.data?.message || 'Unable to update video daily limit.');
-      }
-      const applied = parsed.data?.dailyLimit ?? clamped;
-      setVideoDailyLimit(applied);
-      setVideoQuotaInput(String(applied));
-      showToast(`Daily AI video allowance updated to ${applied} videos/user/day.`);
-      appendLog(`Updated AI Video daily quota to ${applied}/day`);
-    } catch (err: any) {
-      showError(err?.message || 'Failed to update AI video quota.');
-    } finally {
-      setSavingVideoQuota(false);
-    }
+  const handleSaveVideoDailyQuota = async (_targetLimit?: number) => {
+    showToast('AI Video generator is disabled for Phase 1 deployment (Coming Soon in Phase 2).');
   };
 
   const [imageAdminConfig, setImageAdminConfig] = useState<NaroxaImageAdminConfig>({
@@ -628,36 +582,18 @@ export const AdminDashboard: React.FC = () => {
       const firestoreProbePromise = testConnection().catch(() => false);
       let idToken = await auth.currentUser.getIdToken(false);
 
-      let [imgResp, statusResp] = await Promise.all([
-        fetch('/api/naroxa/image/admin/config', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        }),
-        fetch('/api/admin/naroxa/status', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        }),
-      ]);
+      let statusResp = await fetch('/api/admin/naroxa/status', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
 
-      if (imgResp.status === 401 || statusResp.status === 401) {
+      if (statusResp.status === 401) {
         idToken = await auth.currentUser.getIdToken(true);
-        [imgResp, statusResp] = await Promise.all([
-          fetch('/api/naroxa/image/admin/config', {
-            headers: { Authorization: `Bearer ${idToken}` },
-          }),
-          fetch('/api/admin/naroxa/status', {
-            headers: { Authorization: `Bearer ${idToken}` },
-          }),
-        ]);
+        statusResp = await fetch('/api/admin/naroxa/status', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
       }
 
-      const [parsedImg, parsedStatus, dbOk] = await Promise.all([
-        parseJsonResponseSafe<{
-          config?: NaroxaImageAdminConfig;
-          providers?: NaroxaImageProviderCapability[];
-          stats?: { totalGenerated: number; totalEdited: number; totalFailed: number; activeJobs: number };
-          errorHistory?: Array<{ id: string; timestamp: string; providerId: string; code: string; message: string }>;
-          error?: string;
-          message?: string;
-        }>(imgResp),
+      const [parsedStatus, dbOk] = await Promise.all([
         parseJsonResponseSafe<{
           ok?: boolean;
           error?: string;
@@ -689,13 +625,6 @@ export const AdminDashboard: React.FC = () => {
 
       setFirestoreConnected(dbOk);
 
-      if (parsedImg.ok && parsedImg.data) {
-        if (parsedImg.data.config) setImageAdminConfig(parsedImg.data.config);
-        if (Array.isArray(parsedImg.data.providers)) setImageProviders(parsedImg.data.providers);
-        if (parsedImg.data.stats) setImageEngineStats(parsedImg.data.stats);
-        if (Array.isArray(parsedImg.data.errorHistory)) setImageErrorHistory(parsedImg.data.errorHistory);
-      }
-
       if (!parsedStatus.ok) {
         setSystemStatusError(
           formatAdminAuthError(
@@ -704,7 +633,54 @@ export const AdminDashboard: React.FC = () => {
           )
         );
       } else if (parsedStatus.data) {
-        if (parsedStatus.data.usage) setAiUsageStats(parsedStatus.data.usage);
+        if (parsedStatus.data.usage) {
+          const u = parsedStatus.data.usage as Partial<AiUsageSnapshot> & Record<string, any>;
+          const errBreakdown =
+            u.errorBreakdown && typeof u.errorBreakdown === 'object' ? u.errorBreakdown : {};
+          setAiUsageStats({
+            startedAt: String(u.startedAt || ''),
+            totalRequests: Number(u.totalRequests ?? 0),
+            totalQuestionsSolved: Number(u.totalQuestionsSolved ?? u.tutorRequests ?? 0),
+            totalVisualsGenerated: Number(u.totalVisualsGenerated ?? u.imageRequests ?? 0),
+            totalVisualsEdited: Number(u.totalVisualsEdited ?? 0),
+            totalWorkspaceRuns: Number(u.totalWorkspaceRuns ?? 0),
+            totalStudioRuns: Number(u.totalStudioRuns ?? u.videoRequests ?? 0),
+            totalFailures: Number(u.totalFailures ?? u.errorCount ?? 0),
+            fallbackCount: Number(u.fallbackCount ?? 0),
+            cacheHits: Number(u.cacheHits ?? 0),
+            promptTokens: Number(u.promptTokens ?? 0),
+            outputTokens: Number(u.outputTokens ?? 0),
+            totalTokens: Number(u.totalTokens ?? 0),
+            estimatedCostUsd: Number(u.estimatedCostUsd ?? 0),
+            avgLatencyMs: Number(u.avgLatencyMs ?? 0),
+            activeConcurrency: Number(u.activeConcurrency ?? parsedStatus.data.videoQueue?.activeCount ?? 0),
+            queuedRequests: Number(u.queuedRequests ?? parsedStatus.data.videoQueue?.queuedCount ?? 0),
+            peakConcurrency: Number(u.peakConcurrency ?? 0),
+            maxConcurrency: Number(u.maxConcurrency ?? parsedStatus.data.videoQueue?.maxConcurrent ?? 2),
+            unlimitedPolicyActive: Boolean(u.unlimitedPolicyActive),
+            errorBreakdown: errBreakdown,
+            perModel: Array.isArray(u.perModel) ? u.perModel : [],
+          });
+
+          const gem = (parsedStatus.data as any).gemini;
+          const imgPerModelFailures = Array.isArray(u.perModel)
+            ? u.perModel
+                .filter((row: any) => String(row?.model || '').includes('image'))
+                .reduce((sum: number, row: any) => sum + Number(row?.failures ?? 0), 0)
+            : 0;
+          setImageEngineStats({
+            totalGenerated: Number(u.totalVisualsGenerated ?? u.imageRequests ?? 0),
+            totalEdited: Number(u.totalVisualsEdited ?? 0),
+            totalFailed: imgPerModelFailures,
+            activeJobs: Number(parsedStatus.data.videoQueue?.activeCount ?? 0),
+          });
+          setUsageTierMeta({
+            freeTierRequests: Number(u.freeTierRequests ?? gem?.usage?.freeTierRequests ?? 0),
+            paidTierRequests: Number(u.paidTierRequests ?? gem?.usage?.paidTierRequests ?? 0),
+            imageModel: String(gem?.config?.imageModel || 'gemini-3.1-flash-lite-image'),
+            videoModel: String(gem?.config?.videoModel || 'gemini-omni-1.2-flash'),
+          });
+        }
         if (parsedStatus.data.system) setSystemRuntimeStats(parsedStatus.data.system);
         if (parsedStatus.data.openai?.status) {
           setOpenAiRuntimeStatus(parsedStatus.data.openai.status);
@@ -724,7 +700,17 @@ export const AdminDashboard: React.FC = () => {
           setVideoQueueSnapshot(parsedStatus.data.videoQueue);
         }
         if (Array.isArray(parsedStatus.data.diagnostics)) {
-          setSystemDiagnostics(parsedStatus.data.diagnostics);
+          setSystemDiagnostics(
+            parsedStatus.data.diagnostics.map((d: any) => ({
+              id: String(d?.id || `diag-${Math.random()}`),
+              timestamp: String(d?.timestamp || new Date().toISOString()),
+              route: String(d?.route || (d?.service ? `/api/ai/${d.service}` : '/api/ai')),
+              code: String(d?.code || d?.errorCode || 'ERROR'),
+              status: Number(d?.status ?? d?.httpStatus ?? 500),
+              model: typeof d?.model === 'string' ? d.model : undefined,
+              detail: String(d?.detail || d?.message || ''),
+            }))
+          );
         }
       }
     } catch (err: any) {
@@ -762,37 +748,92 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleSaveImageAdminConfig = async () => {
-    if (!isAuthenticated || !isAdmin || !auth.currentUser) return;
-    setSavingImageConfig(true);
+    showToast('NEXORA Image Pro runs locally (Client Canvas + Tesseract OCR) with zero external paid APIs.');
+  };
+
+  const handleUploadSharedKnowledgeBook = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingKbBook(true);
     try {
-      const idToken = await auth.currentUser.getIdToken(false);
-      const resp = await fetch('/api/naroxa/image/admin/config', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify(imageAdminConfig),
+      const { metadata, chunks } = await ingestDocumentFileInChunks(file, {
+        subjectId: kbBookSubject,
+        classLevel: kbBookClass,
+        uploadedByUid: user.uid || user.id || 'super_admin',
+        sourceType: 'admin_shared',
       });
-      const parsed = await parseJsonResponseSafe<{
-        ok?: boolean;
-        config?: NaroxaImageAdminConfig;
-        providers?: NaroxaImageProviderCapability[];
-        message?: string;
-      }>(resp);
-      if (!parsed.ok || !parsed.data?.config) {
-        throw new Error(parsed.data?.message || 'Unable to save Image Studio configuration.');
-      }
-      setImageAdminConfig(parsed.data.config);
-      if (Array.isArray(parsed.data.providers)) setImageProviders(parsed.data.providers);
-      showToast('NAROXA Image Studio settings updated.');
-      appendLog(
-        `Updated Image Studio config (${parsed.data.config.activeProviderId} • ${parsed.data.config.activeModel})`
-      );
+      await adminPublishKnowledgeBook(metadata, chunks);
+      appendLog(`Published Shared Knowledge Book: ${metadata.title} (${chunks.length} chunks)`);
+      showToast(`Published "${metadata.title}" (${chunks.length} indexed chunks) to all learners!`);
     } catch (err: any) {
-      showError(err?.message || 'Failed to update Image Studio settings.');
+      showError(err?.message || 'Failed to publish shared knowledge book.');
     } finally {
-      setSavingImageConfig(false);
+      setUploadingKbBook(false);
+    }
+  };
+
+  const handleRunAdminIntelligenceTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminTestPrompt.trim()) return;
+    setAdminTestRunning(true);
+    setAdminTestReply(null);
+    try {
+      const result = runNexoraIntelligenceEngine({
+        prompt: adminTestPrompt.trim(),
+        moduleId: adminTestModule,
+        subjectId: kbBookSubject,
+        classLevel: kbBookClass,
+        books: indexedBooks,
+        bookChunks: indexedBookChunks,
+      });
+      setAdminTestReply(result.answer);
+    } catch (err: any) {
+      showError(err?.message || 'Admin Intelligence test failed.');
+    } finally {
+      setAdminTestRunning(false);
+    }
+  };
+
+  const handleBatchImportQuizQuestions = async () => {
+    if (!batchQuizJson.trim()) {
+      showError('Paste a JSON array of questions first.');
+      return;
+    }
+    setImportingBatchQuiz(true);
+    try {
+      const parsed = JSON.parse(batchQuizJson);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new Error('JSON must be a non-empty array of question objects.');
+      }
+      let added = 0;
+      for (const item of parsed.slice(0, 50)) {
+        if (!item?.text || !Array.isArray(item.options) || item.options.length < 2) continue;
+        await addAdminBankQuestion({
+          text: String(item.text).trim(),
+          type: 'mcq',
+          options: item.options.slice(0, 4).map((o: unknown) => String(o)),
+          correctAnswer: String(item.correctAnswer ?? '0'),
+          marks: Number(item.marks) || 4,
+          explanation: String(item.explanation || 'Verified by NEXORA Admin.'),
+          difficulty: item.difficulty || qDifficulty,
+          subjectId: item.subjectId || qSubject,
+          classLevel: item.classLevel || qClass,
+          chapterTitle: item.chapterTitle || qChapter || 'General',
+          examType:
+            item.examType ||
+            ((item.classLevel || qClass).startsWith('jee') ? 'JEE Main' : 'ICSE Board'),
+          isPublished: true,
+        });
+        added += 1;
+      }
+      setBatchQuizJson('');
+      appendLog(`Batch Imported ${added} Questions into Firestore Bank`);
+      showToast(`Imported ${added} question(s) into the live Question Bank!`);
+    } catch (err: any) {
+      showError(err?.message || 'Invalid JSON format for batch question upload.');
+    } finally {
+      setImportingBatchQuiz(false);
     }
   };
 
@@ -1890,347 +1931,257 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION: AI CONFIGURATION */}
+      {/* SECTION: SUPER ADMIN KNOWLEDGE & INTELLIGENCE CENTER */}
       {activeTab === 'ai_config' && (
         <div className="space-y-6">
-          {/* NAROXA Image Studio Configuration & Error History */}
           <section
-            data-testid="admin-image-config-panel"
+            data-testid="admin-intelligence-center"
             className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <ImageIcon className="w-4 h-4 text-indigo-600" />
-                  <span>NAROXA Image Studio Engine Configuration</span>
+                  <Cpu className="w-5 h-5 text-indigo-600" />
+                  <span>Super Admin Knowledge &amp; Intelligence Center</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Manage active image generation provider, model selection, bilingual prompt enhancement, and user daily limits.
+                  Manage shared textbooks, IndexedDB/Firestore knowledge indexes, 10 NEXORA Intelligence modules, and test live engine output.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={savingImageConfig}
-                onClick={() => void handleSaveImageAdminConfig()}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                {savingImageConfig ? 'Saving...' : 'Save Image Settings'}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-500 mb-1">
-                  Active Image Provider
-                </label>
-                <select
-                  value={imageAdminConfig.activeProviderId}
-                  onChange={(e) => {
-                    const nextId = e.target.value as NaroxaImageProviderId;
-                    const cap = imageProviders.find((p) => p.providerId === nextId);
-                    setImageAdminConfig((prev) => ({
-                      ...prev,
-                      activeProviderId: nextId,
-                      activeModel: cap?.models?.[0] || prev.activeModel,
-                    }));
-                  }}
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
-                >
-                  <option value="huggingface_free">Hugging Face Free Tier (FLUX.1-schnell)</option>
-                  <option value="gemini_image">Gemini Image (gemini-3.1-flash-lite-image • Paid)</option>
-                  <option value="openai_image">OpenAI Image API (gpt-image-1 • Paid)</option>
-                  <option value="stability_image">Stability AI SD3 / Core (Paid)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-500 mb-1">
-                  Active Model
-                </label>
-                <input
-                  type="text"
-                  value={imageAdminConfig.activeModel}
-                  onChange={(e) =>
-                    setImageAdminConfig((prev) => ({ ...prev, activeModel: e.target.value }))
-                  }
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 mb-1">
-                    Daily Limit / User
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={500}
-                    value={imageAdminConfig.dailyUserLimit}
-                    onChange={(e) =>
-                      setImageAdminConfig((prev) => ({
-                        ...prev,
-                        dailyUserLimit: Math.max(1, Number(e.target.value) || 1),
-                      }))
-                    }
-                    className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 mb-1">
-                    Max Variations
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={4}
-                    value={imageAdminConfig.maxVariationsPerRequest}
-                    onChange={(e) =>
-                      setImageAdminConfig((prev) => ({
-                        ...prev,
-                        maxVariationsPerRequest: Math.min(4, Math.max(1, Number(e.target.value) || 1)),
-                      }))
-                    }
-                    className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-6 pt-1 text-xs font-bold">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={imageAdminConfig.imageGenerationEnabled}
-                  onChange={(e) =>
-                    setImageAdminConfig((prev) => ({
-                      ...prev,
-                      imageGenerationEnabled: e.target.checked,
-                    }))
-                  }
-                  className="rounded border-slate-300 text-indigo-600"
-                />
-                <span>Enable Image Generation</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={imageAdminConfig.promptEnhancementEnabled}
-                  onChange={(e) =>
-                    setImageAdminConfig((prev) => ({
-                      ...prev,
-                      promptEnhancementEnabled: e.target.checked,
-                    }))
-                  }
-                  className="rounded border-slate-300 text-indigo-600"
-                />
-                <span>Enable Smart Prompt Enhancement (Hindi &amp; English)</span>
-              </label>
-            </div>
-
-            {/* Provider Readiness Matrix */}
-            {imageProviders.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {imageProviders.map((prov) => (
-                  <div
-                    key={prov.providerId}
-                    className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                        {prov.label}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          prov.configured
-                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {prov.configured ? 'Configured' : 'Setup Needed'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">{prov.setupHint}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {imageErrorHistory.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-rose-500">
-                  Recent Image Engine Errors ({imageErrorHistory.length})
-                </p>
-                <div className="max-h-40 overflow-y-auto space-y-1.5 text-xs">
-                  {imageErrorHistory.map((err) => (
-                    <div
-                      key={err.id}
-                      className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-2"
-                    >
-                      <span className="font-semibold text-rose-800 dark:text-rose-200 truncate">
-                        [{err.providerId}] {err.code}: {err.message}
-                      </span>
-                      <span className="text-[10px] text-rose-500 shrink-0">
-                        {new Date(err.timestamp).toLocaleTimeString()}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* AI Video Generator Concurrency & Daily User Allowance Control */}
-          <section
-            data-testid="admin-video-quota-panel"
-            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Video className="w-4 h-4 text-fuchsia-600" />
-                  <span>AI Video Generator Queue &amp; Daily Quota</span>
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Max 2 videos generate concurrently across users; remaining requests queue automatically without restricting image generation or AI Tutor.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 text-xs font-bold tabular-nums">
-                <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300">
-                  Active: {videoQueueSnapshot.activeCount}/{videoQueueSnapshot.maxConcurrent}
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300">
-                  Waiting: {videoQueueSnapshot.queuedCount}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-              <div className="space-y-0.5 mr-auto">
-                <p className="text-xs font-extrabold text-slate-900 dark:text-white">
-                  Daily Video Allowance Per User ({videoDailyLimit}/day active)
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Recommended 6–8 videos/day per user (configurable 1–30).
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {[6, 7, 8].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    disabled={savingVideoQuota}
-                    onClick={() => void handleSaveVideoDailyQuota(preset)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                      videoDailyLimit === preset
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    {preset}/day
-                  </button>
-                ))}
-              </div>
-
               <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  max={30}
-                  aria-label="Daily video generation allowance per user"
-                  data-testid="admin-video-quota-input"
-                  value={videoQuotaInput}
-                  onChange={(e) => setVideoQuotaInput(e.target.value)}
-                  className="w-20 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-center outline-none"
-                />
                 <button
                   type="button"
-                  data-testid="admin-video-quota-save"
-                  disabled={savingVideoQuota}
-                  onClick={() => void handleSaveVideoDailyQuota()}
-                  className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  onClick={() => void refreshKnowledgeIndex()}
+                  disabled={loadingKnowledgeIndex}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
                 >
-                  {savingVideoQuota ? 'Saving...' : 'Save Limit'}
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingKnowledgeIndex ? 'animate-spin' : ''}`} />
+                  <span>Rebuild Knowledge Index</span>
                 </button>
+                <span className="px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold">
+                  Offline-First Active
+                </span>
               </div>
             </div>
 
-            {adminVideoJobs.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Recent Video Queue Jobs ({adminVideoJobs.length})
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Indexed Books</p>
+                <p className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
+                  {indexedBooks.length}
                 </p>
-                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {adminVideoJobs.slice(0, 10).map((job) => (
-                    <div key={job.id} className="py-2 flex items-center justify-between gap-3">
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Indexed Chunks</p>
+                <p className="text-xl font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
+                  {indexedBookChunks.length}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Question Bank</p>
+                <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {bankQuestions.length}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Unified Modules</p>
+                <p className="text-xl font-black text-purple-600 dark:text-purple-400 mt-0.5">
+                  {NEXORA_MODULE_DEFINITIONS.length}
+                </p>
+              </div>
+            </div>
+
+            {/* Publish Shared Book into Cloud + Local Index */}
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    Upload &amp; Publish Shared Textbook (.pdf / .txt / .md)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Chunks are stored in Firestore so all students can query verified chapter &amp; page citations offline/online.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <select
+                    value={kbBookClass}
+                    onChange={(e) => setKbBookClass(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold"
+                  >
+                    <option value="8">Class 8</option>
+                    <option value="9">Class 9</option>
+                    <option value="10">Class 10</option>
+                    <option value="jee_prep">JEE Prep</option>
+                  </select>
+                  <select
+                    value={kbBookSubject}
+                    onChange={(e) => setKbBookSubject(e.target.value as SubjectId)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold"
+                  >
+                    {canonicalSubjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingKbBook ? 'Indexing & Publishing...' : 'Upload Book'}</span>
+                    <input
+                      type="file"
+                      accept=".pdf,.txt,.md,.csv"
+                      disabled={uploadingKbBook}
+                      onChange={handleUploadSharedKnowledgeBook}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {indexedBooks.length > 0 && (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pt-1">
+                  {indexedBooks.map((book) => (
+                    <div
+                      key={book.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+                    >
                       <div className="min-w-0">
-                        <p className="font-bold text-slate-800 dark:text-slate-200 truncate">
-                          {job.topic}
+                        <p className="font-bold text-slate-900 dark:text-white truncate">
+                          {book.title}{' '}
+                          <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                            ({book.sourceType.replace('_', ' ').toUpperCase()} · {book.chunkCount} chunks)
+                          </span>
                         </p>
-                        <p className="text-[11px] text-slate-500 truncate">
-                          {job.userName} • {job.stageMessage}
+                        <p className="text-[11px] text-slate-500">
+                          {book.subjectId} · Class {book.classLevel} · Pages: {book.totalPages || 'Unpaginated'}
                         </p>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase shrink-0 ${
-                          job.status === 'completed'
-                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                            : job.status === 'failed'
-                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
-                            : 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
-                        }`}
-                      >
-                        {job.status}
-                      </span>
+                      {book.sourceType === 'admin_shared' && (
+                        <button
+                          type="button"
+                          onClick={() => void adminDeleteKnowledgeBook(book.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                          title="Delete shared book"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
+              )}
+            </div>
+
+            {/* Inline Admin Intelligence Tester */}
+            <form
+              onSubmit={handleRunAdminIntelligenceTest}
+              className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  Inline Admin Intelligence Tester
+                </h3>
+                <select
+                  value={adminTestModule}
+                  onChange={(e) => setAdminTestModule(e.target.value as NexoraModuleId)}
+                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                >
+                  {NEXORA_MODULE_DEFINITIONS.map((m: { id: NexoraModuleId; name: string }) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
               </div>
-            )}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={adminTestPrompt}
+                  onChange={(e) => setAdminTestPrompt(e.target.value)}
+                  placeholder="Enter a test prompt (e.g., Solve 2x^2 - 5x + 2 = 0)..."
+                  className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={adminTestRunning}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {adminTestRunning ? 'Running...' : 'Run Engine Test'}
+                </button>
+              </div>
+              {adminTestReply && (
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs max-h-60 overflow-y-auto">
+                  <MathRenderer content={adminTestReply} />
+                </div>
+              )}
+            </form>
           </section>
         </div>
       )}
 
       {/* SECTION: API USAGE */}
       {activeTab === 'api_usage' && (
-        <div className="space-y-6">
+        <div data-testid="admin-api-usage-panel" className="space-y-6">
           <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                   <BarChart3 className="w-4 h-4 text-indigo-600" />
-                  <span>NAROXA AI &amp; Image Engine Usage Monitor</span>
+                  <span>NEXORA AI Cost &amp; Usage Monitor</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Real-time request throughput, token volume, server concurrency, estimated API cost, and Image Studio stats.
+                  Real Gemini SDK token counts, request success &amp; failure totals, active model pricing tier, and Image Studio operations.
                 </p>
               </div>
               <button
                 type="button"
+                data-testid="admin-refresh-usage-btn"
                 onClick={() => {
                   void loadAiUsageStats();
-                  void loadNaroxaAdminConfigAndStatus();
                 }}
-                disabled={loadingAiStats}
+                disabled={loadingAiStats || loadingSystemStatus}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingAiStats ? 'animate-spin' : ''}`} />
-                <span>{loadingAiStats ? 'Refreshing...' : 'Refresh Metrics'}</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingAiStats || loadingSystemStatus ? 'animate-spin' : ''}`} />
+                <span>{loadingAiStats || loadingSystemStatus ? 'Refreshing...' : 'Refresh Metrics'}</span>
               </button>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 tabular-nums">
               {[
-                { label: 'Questions Solved', value: String(aiUsageStats?.totalQuestionsSolved ?? 0) },
-                { label: 'Images Generated', value: String(imageEngineStats.totalGenerated) },
-                { label: 'Images Edited', value: String(imageEngineStats.totalEdited) },
-                { label: 'Total Tokens', value: (aiUsageStats?.totalTokens ?? 0).toLocaleString() },
-                { label: 'Est. API Cost', value: `$${(aiUsageStats?.estimatedCostUsd ?? 0).toFixed(4)}` },
+                {
+                  label: 'Questions Solved',
+                  value: String(aiUsageStats?.totalQuestionsSolved ?? 0),
+                  sub: `${aiUsageStats?.totalRequests ?? 0} total calls`,
+                },
+                {
+                  label: 'Images Generated',
+                  value: String(imageEngineStats.totalGenerated),
+                  sub: `Model: ${usageTierMeta.imageModel}`,
+                },
+                {
+                  label: 'Images Edited',
+                  value: String(imageEngineStats.totalEdited),
+                  sub: 'Canvas + Cloud edits',
+                },
+                {
+                  label: 'Total Tokens',
+                  value: (aiUsageStats?.totalTokens ?? 0).toLocaleString(),
+                  sub: `In ${(aiUsageStats?.promptTokens ?? 0).toLocaleString()} · Out ${(aiUsageStats?.outputTokens ?? 0).toLocaleString()}`,
+                },
+                {
+                  label: 'Est. API Cost',
+                  value: formatCostStatusLabel(
+                    aiUsageStats?.estimatedCostUsd ?? 0,
+                    usageTierMeta.paidTierRequests,
+                    usageTierMeta.freeTierRequests
+                  ),
+                  sub: `${usageTierMeta.freeTierRequests} free · ${usageTierMeta.paidTierRequests} paid`,
+                },
                 {
                   label: 'Server Queue',
-                  value: `${aiUsageStats?.activeConcurrency ?? 0}/${aiUsageStats?.maxConcurrency ?? 6} (${aiUsageStats?.queuedRequests ?? 0} queued)`,
+                  value: `${aiUsageStats?.activeConcurrency ?? 0}/${aiUsageStats?.maxConcurrency ?? 2} (${aiUsageStats?.queuedRequests ?? 0} queued)`,
+                  sub: `Studio runs: ${aiUsageStats?.totalStudioRuns ?? 0}`,
                 },
               ].map((kpi) => (
                 <div
@@ -2243,23 +2194,33 @@ export const AdminDashboard: React.FC = () => {
                   <p className="text-base sm:text-lg font-black text-slate-900 dark:text-white mt-1 truncate">
                     {kpi.value}
                   </p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                    {kpi.sub}
+                  </p>
                 </div>
               ))}
             </div>
 
             {aiUsageStats && (
-              <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
-                <span className="px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60 tabular-nums">
-                  Cache Hits: {aiUsageStats.cacheHits ?? 0} • Avg Latency: {aiUsageStats.avgLatencyMs ?? 0}ms • Failures: {aiUsageStats.totalFailures ?? 0}
-                </span>
-                {aiUsageStats.perModel.map((m) => (
-                  <span
-                    key={m.model}
-                    className="px-3 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 tabular-nums"
-                  >
-                    {m.model}: {m.requests} reqs • {m.totalTokens.toLocaleString()} tok • ${m.estimatedCostUsd.toFixed(4)}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+                  <span className="px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60 tabular-nums">
+                    Active Tutor: {openAiRuntimeModel} • Avg Latency: {aiUsageStats.avgLatencyMs ?? 0}ms • Failures: {aiUsageStats.totalFailures ?? 0}
                   </span>
-                ))}
+                  <span className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 tabular-nums">
+                    Video Model: {usageTierMeta.videoModel}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+                  {(aiUsageStats.perModel || []).map((m) => (
+                    <span
+                      key={m.model}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 tabular-nums"
+                    >
+                      {m.model}: {m.requests ?? 0} reqs ({m.failures ?? 0} err) • {(m.totalTokens ?? 0).toLocaleString()} tok • ${(m.estimatedCostUsd ?? 0).toFixed(4)}
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
           </section>
@@ -2287,9 +2248,9 @@ export const AdminDashboard: React.FC = () => {
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                <p className="font-extrabold text-slate-900 dark:text-white">API Key Isolation</p>
+                <p className="font-extrabold text-slate-900 dark:text-white">Zero Paid External Keys</p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  All Gemini, Hugging Face, OpenAI, and Stability keys are strictly stored server-side and never sent to browsers.
+                  NEXORA Intelligence Engine runs offline-first in the browser with IndexedDB knowledge search and zero external API key secrets.
                 </p>
               </div>
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
@@ -2356,18 +2317,7 @@ export const AdminDashboard: React.FC = () => {
           adminAuthenticated: Boolean(isAuthenticated && isAdmin),
           openAiStatus: openAiRuntimeStatus,
           openAiModel: openAiRuntimeModel,
-          multiAiConfigured: multiAiHealthMeta.multiAiConfigured,
-          activeAiProviderLabel: multiAiHealthMeta.activeAiProviderLabel,
-          activeAiModel: openAiRuntimeModel,
-          geminiConfigured: multiAiHealthMeta.geminiConfigured,
-          huggingFaceConfigured: multiAiHealthMeta.huggingFaceConfigured,
-          imageGenerationEnabled: imageAdminConfig.imageGenerationEnabled,
-          imageProviderConfigured: activeImgProvider ? activeImgProvider.configured : undefined,
-          imageModel: imageAdminConfig.activeModel,
-          videoActiveCount: videoQueueSnapshot.activeCount,
-          videoMaxConcurrent: videoQueueSnapshot.maxConcurrent,
-          videoQueuedCount: videoQueueSnapshot.queuedCount,
-          videoDailyLimit,
+          offlineIntelligenceActive: true,
         });
 
         return (
@@ -4108,6 +4058,27 @@ export const AdminDashboard: React.FC = () => {
                   {savingQuestion ? 'Saving Question...' : 'Save & Publish Question'}
                 </button>
               </form>
+
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs">
+                <label className="font-bold text-slate-600 dark:text-slate-300 block">
+                  Batch JSON Question Upload (up to 50)
+                </label>
+                <textarea
+                  rows={3}
+                  value={batchQuizJson}
+                  onChange={(e) => setBatchQuizJson(e.target.value)}
+                  placeholder='[{"text":"SI unit of force?","options":["Newton","Joule","Watt","Pascal"],"correctAnswer":"0"}]'
+                  className="w-full p-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-[11px] outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={importingBatchQuiz || !batchQuizJson.trim()}
+                  onClick={() => void handleBatchImportQuizQuestions()}
+                  className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {importingBatchQuiz ? 'Importing JSON...' : 'Import Batch JSON Questions'}
+                </button>
+              </div>
             </div>
 
             {/* Question Bank Browser */}
@@ -4620,7 +4591,7 @@ export const AdminDashboard: React.FC = () => {
                       <td className="py-2.5 font-bold text-rose-600 dark:text-rose-400">Car Racing</td>
                       <td className="py-2.5 font-mono">{rm.roomCode}</td>
                       <td className="py-2.5">
-                        {rm.players.map((p) => p.name).join(', ')}
+                        {(rm.players || []).map((p) => p.name).join(', ')}
                       </td>
                       <td className="py-2.5 capitalize">{rm.status}</td>
                       <td className="py-2.5 text-right">
@@ -4643,7 +4614,7 @@ export const AdminDashboard: React.FC = () => {
                       <td className="py-2.5 font-bold text-cyan-600 dark:text-cyan-400">Carrom</td>
                       <td className="py-2.5 font-mono">{rm.roomCode}</td>
                       <td className="py-2.5">
-                        {rm.players.map((p) => p.name).join(', ')}
+                        {(rm.players || []).map((p) => p.name).join(', ')}
                       </td>
                       <td className="py-2.5 capitalize">{rm.status}</td>
                       <td className="py-2.5 text-right">

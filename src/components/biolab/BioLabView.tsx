@@ -16,8 +16,8 @@ import {
   Activity,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { getOptionalFirebaseAuthHeaders } from '../../services/authHeaders';
-import { toUserSafeChatError } from '../../utils/chatResilience';
+import { runNexoraIntelligenceEngine } from '../../utils/nexoraIntelligenceEngine';
+import { MathRenderer } from '../common/MathRenderer';
 import {
   HUMAN_BODY_SYSTEMS,
   CELL_ORGANELLES,
@@ -36,6 +36,7 @@ import {
   type BioSpecimenType,
   type Bio3DPartInfo,
 } from './BioLab3DModel';
+import { BioLab2DDiagram } from './BioLab2DDiagram';
 
 type BioTabId =
   | 'anatomy'
@@ -48,7 +49,16 @@ type BioTabId =
   | 'quiz_tutor';
 
 export const BioLabView: React.FC = () => {
-  const { user, activeClass, recordQuizAttempt, awardXp, openAiTutorWithContext } = useApp();
+  const {
+    activeClass,
+    recordQuizAttempt,
+    awardXp,
+    openAiTutorWithContext,
+    indexedBooks,
+    indexedBookChunks,
+    learningMemory,
+    recordTopicVisit,
+  } = useApp();
 
   const [activeTab, setActiveTab] = useState<BioTabId>('anatomy');
 
@@ -212,16 +222,22 @@ export const BioLabView: React.FC = () => {
     });
   };
 
-  // Inline AI Biology Tutor (real /api/chat/stream SSE)
+  // Inline NEXORA Biology Intelligence Tutor state
   const [tutorInput, setTutorInput] = useState('');
   const [tutorLoading, setTutorLoading] = useState(false);
   const [tutorMessages, setTutorMessages] = useState<
-    Array<{ id: string; sender: 'user' | 'assistant'; text: string }>
+    Array<{
+      id: string;
+      sender: 'user' | 'assistant';
+      text: string;
+      svgDiagram?: string;
+      diagramTitle?: string;
+    }>
   >([
     {
       id: 'bio-welcome',
       sender: 'assistant',
-      text: 'Ask any ICSE Class 8–10 Biology doubt (cell division, double circulation, nephron filtration, photosynthesis, or genetics) and receive a structured step-by-step explanation.',
+      text: 'Ask any ICSE Class 8–10 Biology doubt (Plant/Animal cell with diagram, cardiac cycle, nephron filtration, photosynthesis, mitosis vs meiosis, or genetics) to receive a verified step-by-step explanation.',
     },
   ]);
   const [tutorError, setTutorError] = useState<string | null>(null);
@@ -234,146 +250,41 @@ export const BioLabView: React.FC = () => {
   }, []);
 
   const askBioTutor = async (customPrompt?: string) => {
-    const promptText = (customPrompt ?? tutorInput).trim();
-    if (!promptText || tutorLoading) return;
+    const queryText = (customPrompt ?? tutorInput).trim();
+    if (!queryText || tutorLoading) return;
     setTutorError(null);
     if (!customPrompt) setTutorInput('');
 
-    const userMsgId = `u-${Date.now()}`;
-    const assistantMsgId = `a-${Date.now() + 1}`;
+    const userMsgId = `bio-u-${Date.now()}`;
     setTutorMessages((prev) => [
       ...prev,
-      { id: userMsgId, sender: 'user', text: promptText },
-      { id: assistantMsgId, sender: 'assistant', text: 'Thinking...' },
+      { id: userMsgId, sender: 'user', text: queryText },
     ]);
     setTutorLoading(true);
-    tutorAbortRef.current?.abort();
-    const controller = new AbortController();
-    tutorAbortRef.current = controller;
-
     try {
-      const authHeaders = await getOptionalFirebaseAuthHeaders();
-      const resp = await fetch('/api/chat/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        signal: controller.signal,
-        body: JSON.stringify({
-          clientRequestId: `biolab_${Date.now()}`,
-          message: promptText,
-          language: 'en',
-          context: {
-            studentName: user.name,
-            academicLevel: activeClass,
-            subject: 'biology',
-            chapter: 'BIO LAB Interactive Study',
-          },
-          history: tutorMessages.slice(-8).map((m) => ({
-            sender: m.sender,
-            content: m.text,
-          })),
-        }),
+      const response = runNexoraIntelligenceEngine({
+        prompt: queryText,
+        moduleId: 'ai_tutor',
+        subjectId: 'biology',
+        chapterTitle: selectedSystem?.name || 'ICSE Biology',
+        classLevel: activeClass,
+        books: indexedBooks,
+        bookChunks: indexedBookChunks,
       });
 
-      if (!resp.ok || !resp.body) {
-        const errPayload = await resp.json().catch(() => ({}));
-        const safe = toUserSafeChatError({
-          code: errPayload?.error,
-          status: resp.status,
-          rawMessage: errPayload?.message,
-        });
-        throw new Error(safe.userMessage);
-      }
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let finalAnswer = '';
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const frames = buffer.split(/\r?\n\r?\n/);
-        buffer = frames.pop() || '';
-        for (const frame of frames) {
-          const lines = frame.split(/\r?\n/);
-          let eventName = 'message';
-          const dataParts: string[] = [];
-          for (const line of lines) {
-            if (line.startsWith('event:')) eventName = line.slice(6).trim();
-            else if (line.startsWith('data:')) dataParts.push(line.slice(5).trim());
-          }
-          if (!dataParts.length) continue;
-          try {
-            const payload = JSON.parse(dataParts.join('\n'));
-            if (eventName === 'chunk' && typeof payload?.partialText === 'string') {
-              finalAnswer = payload.partialText;
-              setTutorMessages((prev) =>
-                prev.map((m) => (m.id === assistantMsgId ? { ...m, text: finalAnswer } : m))
-              );
-            } else if (eventName === 'done' && typeof payload?.reply === 'string') {
-              finalAnswer = payload.reply;
-              setTutorMessages((prev) =>
-                prev.map((m) => (m.id === assistantMsgId ? { ...m, text: finalAnswer } : m))
-              );
-            } else if (eventName === 'error') {
-              const safe = toUserSafeChatError({
-                code: payload?.code,
-                status: payload?.status,
-                rawMessage: payload?.message,
-              });
-              throw new Error(payload?.message || safe.userMessage);
-            }
-          } catch (e: any) {
-            if (eventName === 'error') throw e;
-          }
-        }
-      }
-
-      if (!finalAnswer.trim()) {
-        // Resilient non-stream fallback if SSE ended without chunks
-        const fallbackResp = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          signal: controller.signal,
-          body: JSON.stringify({
-            message: promptText,
-            language: 'en',
-            context: {
-              studentName: user.name,
-              academicLevel: activeClass,
-              subject: 'biology',
-              chapter: 'BIO LAB Interactive Study',
-            },
-          }),
-        });
-        const fbData = await fallbackResp.json().catch(() => ({}));
-        if (fallbackResp.ok && typeof fbData?.reply === 'string' && fbData.reply.trim()) {
-          finalAnswer = fbData.reply.trim();
-        }
-      }
-
-      if (!finalAnswer.trim()) {
-        setTutorMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantMsgId
-              ? { ...m, text: 'No response generated. Please try rephrasing your question.' }
-              : m
-          )
-        );
-      } else {
-        setTutorMessages((prev) =>
-          prev.map((m) => (m.id === assistantMsgId ? { ...m, text: finalAnswer } : m))
-        );
-      }
+      void recordTopicVisit('biology', selectedSystem?.name || 'Biology Lab');
+      setTutorMessages((prev) => [
+        ...prev,
+        {
+          id: `bio-a-${Date.now()}`,
+          sender: 'assistant',
+          text: response.answer,
+          svgDiagram: response.svgDiagram,
+          diagramTitle: response.diagramTitle,
+        },
+      ]);
     } catch (err: any) {
-      if (err?.name === 'AbortError') return;
-      const safe = toUserSafeChatError({ rawMessage: err?.message });
-      const msg = err?.message || safe.userMessage;
-      setTutorError(msg);
-      setTutorMessages((prev) =>
-        prev.map((m) => (m.id === assistantMsgId ? { ...m, text: `Error: ${msg}` } : m))
-      );
+      setTutorError(err?.message || 'Unable to process this biology query offline.');
     } finally {
       setTutorLoading(false);
     }
@@ -381,12 +292,12 @@ export const BioLabView: React.FC = () => {
 
   const tabs: Array<{ id: BioTabId; label: string; icon: React.ElementType }> = [
     { id: 'anatomy', label: 'Human Anatomy', icon: HeartPulse },
-    { id: 'cell', label: '2D/3D Cell Lab', icon: Microscope },
+    { id: 'cell', label: '2D/3D Cell & Heart', icon: Microscope },
     { id: 'plant_animal', label: 'Plant & Animal', icon: Leaf },
     { id: 'microbes', label: 'Microorganisms', icon: Bug },
     { id: 'genetics', label: 'Genetics & Punnett', icon: Dna },
     { id: 'simulations', label: 'Bio Simulations', icon: Activity },
-    { id: 'organs_experiments', label: 'Organs & Experiments', icon: FlaskConical },
+    { id: 'organs_experiments', label: '2D Diagrams & Practicals', icon: FlaskConical },
     { id: 'quiz_tutor', label: 'Bio Quiz & AI Tutor', icon: HelpCircle },
   ];
 
@@ -574,13 +485,29 @@ export const BioLabView: React.FC = () => {
                     {selectedSystem.keyMechanism}
                   </p>
                 </div>
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                    Exam Revision Focus
-                  </p>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 mt-1">
-                    {selectedSystem.icseNotes}
-                  </p>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1 flex-1 min-w-[200px]">
+                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                      Exam Revision Focus
+                    </p>
+                    <p className="text-xs text-slate-700 dark:text-slate-300">
+                      {selectedSystem.icseNotes}
+                    </p>
+                  </div>
+                  {selectedSystem.id === 'circulatory' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpecimenType('human_heart');
+                        setSelected3DPart(SPECIMEN_PART_CATALOG.human_heart[0]);
+                        setCellMode('3d');
+                        setActiveTab('cell');
+                      }}
+                      className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      Open 3D Heart &amp; Blood Flow →
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -620,10 +547,13 @@ export const BioLabView: React.FC = () => {
               ))}
             </div>
 
-            {(specimenType === 'animal_cell' || specimenType === 'plant_cell') && (
+            {(specimenType === 'animal_cell' ||
+              specimenType === 'plant_cell' ||
+              specimenType === 'human_heart') && (
               <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                 <button
                   type="button"
+                  data-testid="biolab-switch-3d"
                   onClick={() => setCellMode('3d')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
                     cellMode === '3d'
@@ -635,6 +565,7 @@ export const BioLabView: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  data-testid="biolab-switch-2d"
                   onClick={() => setCellMode('2d')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
                     cellMode === '2d'
@@ -650,42 +581,36 @@ export const BioLabView: React.FC = () => {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-7">
-              {cellMode === '2d' && (specimenType === 'animal_cell' || specimenType === 'plant_cell') ? (
-                <div className="rounded-2xl bg-slate-950 border border-slate-800 p-5 space-y-3">
-                  <div className="flex items-center justify-between text-xs text-slate-300">
-                    <span className="font-bold">
-                      {specimenType === 'plant_cell' ? 'Plant Cell Cross-Section' : 'Animal Cell Cross-Section'}
-                    </span>
-                    <span>Tap any organelle to inspect</span>
-                  </div>
-                  <svg viewBox="0 0 420 260" className="w-full h-auto">
-                    {specimenType === 'plant_cell' ? (
-                      <>
-                        <rect x="24" y="20" width="372" height="220" rx="18" fill="#14532d" stroke="#22c55e" strokeWidth="6" onClick={() => setSelectedOrganelleId('cell_wall')} className="cursor-pointer" />
-                        <rect x="36" y="32" width="348" height="196" rx="12" fill="#0f172a" stroke="#4ade80" strokeWidth="2" />
-                        <ellipse cx="165" cy="135" rx="92" ry="62" fill="#0284c7" opacity="0.65" stroke="#38bdf8" strokeWidth="2" onClick={() => setSelectedOrganelleId('vacuole')} className="cursor-pointer" />
-                        <text x="165" y="138" textAnchor="middle" fill="#e0f2fe" fontSize="11" fontWeight="bold">Central Vacuole</text>
-                        <circle cx="315" cy="95" r="34" fill="#6366f1" opacity="0.88" onClick={() => setSelectedOrganelleId('nucleus')} className="cursor-pointer" />
-                        <circle cx="322" cy="90" r="11" fill="#c084fc" />
-                        <text x="315" y="142" textAnchor="middle" fill="#e0e7ff" fontSize="10" fontWeight="bold">Nucleus</text>
-                        <ellipse cx="90" cy="64" rx="22" ry="11" fill="#16a34a" onClick={() => setSelectedOrganelleId('chloroplast')} className="cursor-pointer" />
-                        <ellipse cx="325" cy="186" rx="22" ry="11" fill="#16a34a" onClick={() => setSelectedOrganelleId('chloroplast')} className="cursor-pointer" />
-                        <ellipse cx="265" cy="196" rx="18" ry="9" fill="#f97316" onClick={() => setSelectedOrganelleId('mitochondria')} className="cursor-pointer" />
-                      </>
-                    ) : (
-                      <>
-                        <ellipse cx="210" cy="130" rx="170" ry="102" fill="#0f172a" stroke="#38bdf8" strokeWidth="4" />
-                        <circle cx="210" cy="128" r="42" fill="#6366f1" opacity="0.9" onClick={() => setSelectedOrganelleId('nucleus')} className="cursor-pointer" />
-                        <circle cx="218" cy="122" r="14" fill="#c084fc" />
-                        <text x="210" y="182" textAnchor="middle" fill="#e0e7ff" fontSize="11" fontWeight="bold">Nucleus</text>
-                        <ellipse cx="115" cy="95" rx="22" ry="11" fill="#f97316" onClick={() => setSelectedOrganelleId('mitochondria')} className="cursor-pointer" />
-                        <ellipse cx="305" cy="160" rx="22" ry="11" fill="#f97316" onClick={() => setSelectedOrganelleId('mitochondria')} className="cursor-pointer" />
-                        <path d="M275 78 Q310 68 320 96" stroke="#ec4899" strokeWidth="6" fill="none" strokeLinecap="round" onClick={() => setSelectedOrganelleId('golgi')} className="cursor-pointer" />
-                        <circle cx="122" cy="170" r="13" fill="#ef4444" onClick={() => setSelectedOrganelleId('lysosome')} className="cursor-pointer" />
-                        <rect x="148" y="68" width="14" height="6" fill="#eab308" onClick={() => setSelectedOrganelleId('centrosome')} className="cursor-pointer" />
-                      </>
-                    )}
-                  </svg>
+              {cellMode === '2d' &&
+              (specimenType === 'animal_cell' ||
+                specimenType === 'plant_cell' ||
+                specimenType === 'human_heart') ? (
+                <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
+                  {(() => {
+                    const targetDiagramId: OrganDiagramData['id'] =
+                      specimenType === 'human_heart' ? 'heart' : specimenType;
+                    const diag =
+                      ORGAN_DIAGRAMS.find((d) => d.id === targetDiagramId) ||
+                      ORGAN_DIAGRAMS[0];
+                    const activeSpot =
+                      diag.hotspots.find((h) => h.id === selectedHotspotId)?.id ||
+                      diag.hotspots[0].id;
+                    return (
+                      <BioLab2DDiagram
+                        diagram={diag}
+                        selectedHotspotId={activeSpot}
+                        onSelectHotspot={(hid) => {
+                          setSelectedHotspotId(hid);
+                          if (
+                            specimenType === 'animal_cell' ||
+                            specimenType === 'plant_cell'
+                          ) {
+                            setSelectedOrganelleId(hid);
+                          }
+                        }}
+                      />
+                    );
+                  })()}
                 </div>
               ) : (
                 <BioLab3DModel
@@ -1336,82 +1261,46 @@ export const BioLabView: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
               <div className="flex flex-wrap gap-1.5">
-                {ORGAN_DIAGRAMS.map((org) => (
-                  <button
-                    key={org.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedOrganId(org.id);
-                      setSelectedHotspotId(org.hotspots[0].id);
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize cursor-pointer ${
-                      activeOrganDiagram.id === org.id
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {org.id}
-                  </button>
-                ))}
-              </div>
-
-              <div className="rounded-xl bg-slate-950 border border-slate-800 p-4">
-                <p className="text-xs font-bold text-white mb-2">{activeOrganDiagram.title}</p>
-                <svg viewBox="0 0 100 100" className="w-full max-w-[280px] mx-auto h-auto">
-                  {activeOrganDiagram.id === 'heart' && (
-                    <path d="M50 86 C20 68 18 38 35 28 C44 22 50 30 50 30 C50 30 56 22 65 28 C82 38 80 68 50 86 Z" fill="#9f1239" stroke="#fda4af" strokeWidth="2" />
-                  )}
-                  {activeOrganDiagram.id === 'brain' && (
-                    <ellipse cx="50" cy="46" rx="34" ry="26" fill="#6d28d9" stroke="#ddd6fe" strokeWidth="2" />
-                  )}
-                  {activeOrganDiagram.id === 'lungs' && (
-                    <>
-                      <rect x="46" y="10" width="8" height="28" fill="#cbd5e1" />
-                      <ellipse cx="34" cy="56" rx="16" ry="24" fill="#0369a1" />
-                      <ellipse cx="66" cy="56" rx="16" ry="24" fill="#0369a1" />
-                    </>
-                  )}
-                  {activeOrganDiagram.id === 'kidney' && (
-                    <path d="M38 22 C18 22 18 78 44 78 C54 78 54 62 46 54 C42 46 56 38 48 24 Z" fill="#b45309" stroke="#fcd34d" strokeWidth="2" />
-                  )}
-                  {activeOrganDiagram.id === 'eye' && (
-                    <>
-                      <circle cx="52" cy="50" r="30" fill="#0f172a" stroke="#94a3b8" strokeWidth="3" />
-                      <ellipse cx="32" cy="50" rx="6" ry="14" fill="#38bdf8" />
-                    </>
-                  )}
-                  {activeOrganDiagram.id === 'leaf' && (
-                    <rect x="10" y="14" width="80" height="72" rx="8" fill="#14532d" stroke="#4ade80" strokeWidth="2" />
-                  )}
-
-                  {activeOrganDiagram.hotspots.map((hs, i) => (
-                    <g
-                      key={hs.id}
-                      onClick={() => setSelectedHotspotId(hs.id)}
-                      className="cursor-pointer"
+                {ORGAN_DIAGRAMS.map((org) => {
+                  const shortLabels: Record<OrganDiagramData['id'], string> = {
+                    heart: 'Human Heart',
+                    digestive: 'Digestive System',
+                    lungs: 'Respiratory System',
+                    brain: 'Human Brain',
+                    nervous: 'Nervous System',
+                    plant_cell: 'Plant Cell',
+                    animal_cell: 'Animal Cell',
+                    blood_cells: 'Blood Cells',
+                    kidney: 'Nephron / Kidney',
+                    eye: 'Human Eye',
+                    leaf: 'Leaf Anatomy',
+                  };
+                  return (
+                    <button
+                      key={org.id}
+                      type="button"
+                      data-testid={`biolab-diagram-btn-${org.id}`}
+                      onClick={() => {
+                        setSelectedOrganId(org.id);
+                        setSelectedHotspotId(org.hotspots[0].id);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        activeOrganDiagram.id === org.id
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
                     >
-                      <circle
-                        cx={hs.x}
-                        cy={hs.y}
-                        r={activeHotspot.id === hs.id ? 6 : 4.5}
-                        fill={activeHotspot.id === hs.id ? '#10b981' : '#f59e0b'}
-                        stroke="#ffffff"
-                        strokeWidth="1.2"
-                      />
-                      <text x={hs.x} y={hs.y + 1.5} textAnchor="middle" fill="#0f172a" fontSize="4.2" fontWeight="bold">
-                        {i + 1}
-                      </text>
-                    </g>
-                  ))}
-                </svg>
+                      {shortLabels[org.id] || org.id}
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
-                <p className="font-extrabold text-emerald-700 dark:text-emerald-400">
-                  {activeHotspot.label}
-                </p>
-                <p className="text-slate-700 dark:text-slate-300">{activeHotspot.description}</p>
-              </div>
+              <BioLab2DDiagram
+                diagram={activeOrganDiagram}
+                selectedHotspotId={activeHotspot.id}
+                onSelectHotspot={(hid) => setSelectedHotspotId(hid)}
+              />
             </div>
 
             {/* Virtual Biology Wet-Lab Experiments */}
@@ -1601,27 +1490,39 @@ export const BioLabView: React.FC = () => {
             </div>
           </div>
 
-          {/* Inline AI Biology Tutor */}
-          <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col space-y-3 h-[560px]">
+          {/* Inline NEXORA Biology Intelligence Tutor */}
+          <div
+            data-testid="biolab-tutor-panel"
+            className="lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col space-y-3 h-[560px]"
+          >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
               <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-emerald-500" />
-                <span>AI Biology Tutor (Live Stream)</span>
+                <span>AI Biology Tutor</span>
               </h2>
-              <span className="text-[11px] text-slate-500">Multi-AI Engine</span>
+              <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold">
+                Offline Verified Active
+              </span>
             </div>
+
+            {tutorError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                {tutorError}
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-1.5">
               {[
+                'Explain Plant Cell structure with diagram',
                 'Explain cardiac cycle systole & diastole',
                 'Difference between mitosis & meiosis',
-                'How does ADH regulate urine concentration?',
               ].map((preset) => (
                 <button
                   key={preset}
                   type="button"
+                  disabled={tutorLoading}
                   onClick={() => void askBioTutor(preset)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200/70 dark:border-emerald-800 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {preset}
                 </button>
@@ -1632,22 +1533,40 @@ export const BioLabView: React.FC = () => {
               {tutorMessages.map((m) => (
                 <div
                   key={m.id}
-                  className={`p-3 rounded-xl text-xs whitespace-pre-wrap leading-relaxed ${
+                  className={`p-3 rounded-xl text-xs leading-relaxed ${
                     m.sender === 'user'
-                      ? 'bg-emerald-600 text-white ml-8'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 mr-6'
+                      ? 'bg-emerald-600 text-white ml-8 whitespace-pre-wrap'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 mr-4 space-y-2'
                   }`}
                 >
-                  {m.text}
+                  {m.sender === 'user' ? (
+                    m.text
+                  ) : (
+                    <>
+                      <MathRenderer content={m.text} />
+                      {m.svgDiagram && (
+                        <div className="mt-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1">
+                          {m.diagramTitle && (
+                            <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                              {m.diagramTitle}
+                            </p>
+                          )}
+                          <div
+                            className="w-full overflow-x-auto [&_svg]:max-w-full [&_svg]:h-auto"
+                            dangerouslySetInnerHTML={{ __html: m.svgDiagram }}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               ))}
+              {tutorLoading && (
+                <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 text-xs mr-8 animate-pulse">
+                  Analyzing syllabus &amp; generating explanation...
+                </div>
+              )}
             </div>
-
-            {tutorError && (
-              <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                {tutorError}
-              </p>
-            )}
 
             <form
               onSubmit={(e) => {
@@ -1658,15 +1577,18 @@ export const BioLabView: React.FC = () => {
             >
               <input
                 type="text"
+                data-testid="biolab-tutor-input"
+                disabled={tutorLoading}
                 value={tutorInput}
                 onChange={(e) => setTutorInput(e.target.value)}
-                placeholder="Ask a biology doubt..."
-                className="flex-1 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none text-slate-900 dark:text-white"
+                placeholder="Ask any ICSE Biology question or request a diagram..."
+                className="flex-1 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none focus:border-emerald-500 text-slate-900 dark:text-slate-100"
               />
               <button
                 type="submit"
+                data-testid="biolab-tutor-send"
                 disabled={tutorLoading || !tutorInput.trim()}
-                className="p-2.5 min-w-[44px] min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white flex items-center justify-center cursor-pointer"
+                className="p-2.5 min-w-[44px] min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white flex items-center justify-center cursor-pointer transition-colors"
                 aria-label="Send biology question"
               >
                 <Send className="w-4 h-4" />

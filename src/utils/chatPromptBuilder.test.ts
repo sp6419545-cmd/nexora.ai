@@ -12,7 +12,8 @@ test('normalizeAcademicLevel maps Class 8-10 and JEE tracks accurately', () => {
   assert.equal(normalizeAcademicLevel('10'), '10');
   assert.equal(normalizeAcademicLevel('JEE Foundation'), 'jee_foundation');
   assert.equal(normalizeAcademicLevel('jee_prep'), 'jee_prep');
-  assert.equal(normalizeAcademicLevel('12'), 'jee_prep');
+  assert.equal(normalizeAcademicLevel('12'), '12');
+  assert.equal(normalizeAcademicLevel('Class 6'), '6');
 });
 
 test('classifyQuestionStyle distinguishes trivial queries from numericals and theory', () => {
@@ -26,7 +27,7 @@ test('classifyQuestionStyle distinguishes trivial queries from numericals and th
   assert.equal(classifyQuestionStyle('Explain dispersion of light through a prism.'), 'theory');
 });
 
-test('buildAdaptiveChatSystemPrompt enforces direct-answer-first for trivial prompts and strict Class 8 ICSE isolation', () => {
+test('buildAdaptiveChatSystemPrompt enforces direct-answer-first for trivial prompts and strict Class 8 isolation', () => {
   const prompt = buildAdaptiveChatSystemPrompt({
     message: 'If x = 3, find x.',
     academicLevel: '8',
@@ -34,7 +35,7 @@ test('buildAdaptiveChatSystemPrompt enforces direct-answer-first for trivial pro
     chapter: 'Linear Equations',
   });
 
-  assert.match(prompt, /Class 8 \(ICSE curriculum strictly/);
+  assert.match(prompt, /Class 8 \(Middle school ICSE\/CBSE\/Foundation curriculum/);
   assert.match(prompt, /DIRECT FINAL ANSWER in the very first line/);
   assert.match(prompt, /DO NOT add "Given Data"/);
   assert.match(prompt, /Do not reference CBSE or State Board/);

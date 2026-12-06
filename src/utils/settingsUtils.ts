@@ -87,13 +87,16 @@ export function normalizeUserSettingsPayload(
   };
 }
 
-export type ThemePreference = 'light' | 'dark' | 'aurora';
+export type ThemePreference = 'light' | 'dark' | 'midnight_aurora' | 'ocean' | 'aurora';
 
 export function normalizeThemePreference(
   raw: unknown,
   fallback: ThemePreference = 'light'
 ): ThemePreference {
-  if (raw === 'dark' || raw === 'light' || raw === 'aurora') return raw;
+  if (raw === 'dark' || raw === 'light' || raw === 'midnight_aurora' || raw === 'ocean') {
+    return raw;
+  }
+  if (raw === 'aurora') return 'midnight_aurora';
   return fallback;
 }
 

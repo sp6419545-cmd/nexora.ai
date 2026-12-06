@@ -24,9 +24,9 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
 }
 
 describe('chatThemeUtils', () => {
-  it('defines light, academic, midnight, forest, and aurora themes with complete tokens', () => {
+  it('defines light, midnight_aurora, midnight, forest, and aurora themes with complete tokens (no academic)', () => {
     const ids = CHAT_THEMES.map((t) => t.id);
-    assert.deepEqual(ids, ['light', 'academic', 'midnight', 'forest', 'aurora']);
+    assert.deepEqual(ids, ['light', 'midnight_aurora', 'midnight', 'forest', 'aurora']);
 
     for (const theme of CHAT_THEMES) {
       assert.ok(theme.name.length > 0);
@@ -46,16 +46,16 @@ describe('chatThemeUtils', () => {
 
   it('marks dark vs light surface flags accurately for high-contrast child rendering', () => {
     assert.equal(getChatThemeById('light').isDarkSurface, false);
-    assert.equal(getChatThemeById('academic').isDarkSurface, false);
     assert.equal(getChatThemeById('aurora').isDarkSurface, false);
+    assert.equal(getChatThemeById('midnight_aurora').isDarkSurface, true);
     assert.equal(getChatThemeById('midnight').isDarkSurface, true);
     assert.equal(getChatThemeById('forest').isDarkSurface, true);
   });
 
-  it('normalizes exact IDs, XP-store aliases, and unknown fallbacks cleanly', () => {
-    assert.equal(normalizeChatThemeId('academic'), 'academic');
+  it('normalizes exact IDs, XP-store aliases, and migrates legacy academic safely', () => {
+    assert.equal(normalizeChatThemeId('midnight_aurora'), 'midnight_aurora');
     assert.equal(normalizeChatThemeId('MIDNIGHT'), 'midnight');
-    assert.equal(normalizeChatThemeId('theme_academic_parchment'), 'academic');
+    assert.equal(normalizeChatThemeId('academic'), 'light');
     assert.equal(normalizeChatThemeId('reward_midnight_obsidian'), 'midnight');
     assert.equal(normalizeChatThemeId('forest_emerald'), 'forest');
     assert.equal(normalizeChatThemeId('aurora_violet'), 'aurora');
@@ -69,12 +69,11 @@ describe('chatThemeUtils', () => {
     assert.equal(loadSavedChatTheme(null, store), 'light');
     assert.equal(loadSavedChatTheme('midnight_pro', store), 'midnight');
 
-    const saved = saveChatTheme('academic', store);
-    assert.equal(saved, 'academic');
-    assert.equal(store.getItem(CHAT_THEME_STORAGE_KEY), 'academic');
+    const saved = saveChatTheme('midnight_aurora', store);
+    assert.equal(saved, 'midnight_aurora');
+    assert.equal(store.getItem(CHAT_THEME_STORAGE_KEY), 'midnight_aurora');
 
-    // Saved explicit preference takes priority over equipped fallback
-    assert.equal(loadSavedChatTheme('midnight', store), 'academic');
+    assert.equal(loadSavedChatTheme('midnight', store), 'midnight_aurora');
   });
 
   it('handles storage read/write failures safely without throwing', () => {

@@ -20,6 +20,8 @@ import {
   Receipt,
   Crown,
   Coins,
+  BookOpen,
+  Waves,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -30,6 +32,7 @@ import {
 import { getRewardVisualStyles } from '../../utils/xpStoreUtils';
 import { DynamicUserAvatar } from '../common/DynamicUserAvatar';
 import { NexoraLogoIcon } from '../common/NexoraLogoIcon';
+import { PWAInstallButton } from '../common/PWAInstallButton';
 
 interface NavbarProps {
   onToggleSidebar: () => void;
@@ -219,6 +222,9 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
           </div>
         </div>
 
+        {/* PWA Install Prompt Button (auto-hides in standalone mode) */}
+        <PWAInstallButton />
+
         {/* Fast AI Chatbot Button */}
         <button
           type="button"
@@ -230,7 +236,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
           <span className="hidden md:inline">AI Tutor</span>
         </button>
 
-        {/* Theme Switcher Toggle (Light -> Dark -> Aurora) */}
+        {/* Theme Switcher Toggle (Light -> Dark -> Midnight Purple -> Ocean) */}
         <button
           type="button"
           data-testid="navbar-theme-cycle"
@@ -239,20 +245,52 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
               themePreference === 'light'
                 ? 'dark'
                 : themePreference === 'dark'
-                ? 'aurora'
+                ? 'midnight_aurora'
+                : themePreference === 'midnight_aurora' || themePreference === 'aurora'
+                ? 'ocean'
                 : 'light';
             void saveThemePreference(next);
           }}
-          title={`Theme: ${themePreference.charAt(0).toUpperCase() + themePreference.slice(1)} (click to switch)`}
-          aria-label={`Switch theme (current: ${themePreference})`}
-          className="p-1.5 sm:p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+          title={
+            themePreference === 'ocean'
+              ? 'Theme: Ocean (click for Light)'
+              : themePreference === 'midnight_aurora' || themePreference === 'aurora'
+              ? 'Theme: Midnight Purple (click for Ocean)'
+              : themePreference === 'dark'
+              ? 'Theme: Dark (click for Midnight Purple)'
+              : 'Theme: Light (click for Dark)'
+          }
+          aria-label={`Switch theme (current: ${
+            themePreference === 'ocean'
+              ? 'Ocean'
+              : themePreference === 'midnight_aurora' || themePreference === 'aurora'
+              ? 'Midnight Purple'
+              : themePreference === 'dark'
+              ? 'Dark'
+              : 'Light'
+          })`}
+          className="inline-flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer text-xs font-semibold"
         >
-          {themePreference === 'aurora' ? (
-            <Sparkles className="w-4 h-4 text-cyan-400" />
+          {themePreference === 'ocean' ? (
+            <>
+              <Waves className="w-4 h-4 text-sky-400" />
+              <span className="hidden xl:inline text-sky-300">Ocean</span>
+            </>
+          ) : themePreference === 'midnight_aurora' || themePreference === 'aurora' ? (
+            <>
+              <Sparkles className="w-4 h-4 text-purple-400" />
+              <span className="hidden xl:inline text-purple-300">Midnight Purple</span>
+            </>
           ) : themePreference === 'dark' ? (
-            <Sun className="w-4 h-4 text-amber-400" />
+            <>
+              <Sun className="w-4 h-4 text-amber-400" />
+              <span className="hidden xl:inline">Dark</span>
+            </>
           ) : (
-            <Moon className="w-4 h-4" />
+            <>
+              <Moon className="w-4 h-4" />
+              <span className="hidden xl:inline">Light</span>
+            </>
           )}
         </button>
 

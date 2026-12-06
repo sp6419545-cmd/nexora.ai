@@ -8,7 +8,18 @@ export interface PdfDocumentSection {
     isBullet?: boolean;
     isHighlight?: boolean;
   }>;
+  table?: {
+    headers: string[];
+    rows: string[][];
+  };
   accentType?: 'user' | 'assistant' | 'topic';
+}
+
+export interface EmbeddedPdfJpegImage {
+  dataUrlOrBase64: string;
+  width: number;
+  height: number;
+  caption?: string;
 }
 
 export interface MultiPageStudyPdfParams {
@@ -17,6 +28,7 @@ export interface MultiPageStudyPdfParams {
   badge?: string;
   metaLine?: string;
   sections: PdfDocumentSection[];
+  embeddedImage?: EmbeddedPdfJpegImage;
   footerText?: string;
 }
 
@@ -200,16 +212,19 @@ export function parseMarkdownIntoPdfSections(
 
   let inCodeBlock = false;
   let hasExplicitHeading = false;
-  for (const rawLine of rawLines) {
+  let iLine = 0;
+  while (iLine < rawLines.length) {
+    const rawLine = rawLines[iLine];
     const trimmed = rawLine.trim();
 
     if (trimmed.startsWith('```')) {
       inCodeBlock = !inCodeBlock;
+      iLine += 1;
       continue;
     }
 
     if (!inCodeBlock && /^#{1,3}\s+/.test(trimmed)) {
-      if (currentSection.lines.length > 0 || hasExplicitHeading) {
+      if (currentSection.lines.length > 0 || currentSection.table || hasExplicitHeading) {
         sections.push(currentSection);
       }
       const headingText = stripInlineMarkdown(trimmed.replace(/^#{1,3}\s+/, ''));
@@ -219,10 +234,45 @@ export function parseMarkdownIntoPdfSections(
         accentType: 'topic',
       };
       hasExplicitHeading = true;
+      iLine += 1;
+      continue;
+    }
+
+    // Parse Markdown table (| H1 | H2 | followed by | --- | --- |)
+    if (
+      !inCodeBlock &&
+      trimmed.startsWith('|') &&
+      iLine + 1 < rawLines.length &&
+      /^\|[\s:|-]+\|?$/.test(rawLines[iLine + 1].trim())
+    ) {
+      const splitCells = (rowStr: string) =>
+        rowStr
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => stripInlineMarkdown(c.trim()));
+      const headers = splitCells(trimmed).filter((c, idx, arr) => idx < arr.length || Boolean(c));
+      iLine += 2;
+      const rows: string[][] = [];
+      while (iLine < rawLines.length && rawLines[iLine].trim().startsWith('|')) {
+        const rowCells = splitCells(rawLines[iLine].trim());
+        if (rowCells.some(Boolean)) {
+          rows.push(headers.map((_, colIdx) => rowCells[colIdx] || ''));
+        }
+        iLine += 1;
+      }
+      if (headers.length >= 2 && rows.length > 0) {
+        if (currentSection.table) {
+          sections.push(currentSection);
+          currentSection = { heading: currentSection.heading, lines: [], accentType: 'topic' };
+        }
+        currentSection.table = { headers, rows };
+      }
       continue;
     }
 
     if (!trimmed || /^[-*_]{3,}$/.test(trimmed)) {
+      iLine += 1;
       continue;
     }
 
@@ -231,6 +281,7 @@ export function parseMarkdownIntoPdfSections(
       if (bulletText) {
         currentSection.lines.push({ text: bulletText, isBullet: true });
       }
+      iLine += 1;
       continue;
     }
 
@@ -239,6 +290,7 @@ export function parseMarkdownIntoPdfSections(
       if (cleaned) {
         currentSection.lines.push({ text: cleaned, isBullet: true });
       }
+      iLine += 1;
       continue;
     }
 
@@ -249,9 +301,10 @@ export function parseMarkdownIntoPdfSections(
         isHighlight: /^(formula|equation|note|tip|key takeaway)/i.test(cleaned),
       });
     }
+    iLine += 1;
   }
 
-  if (currentSection.lines.length > 0 || hasExplicitHeading || sections.length === 0) {
+  if (currentSection.lines.length > 0 || currentSection.table || hasExplicitHeading || sections.length === 0) {
     sections.push(currentSection);
   }
 
@@ -299,6 +352,25 @@ export function conversationToPdfSections(
   });
 }
 
+function decodeBase64ToBytes(rawInput: string): Uint8Array | null {
+  try {
+    const b64 = rawInput.includes(',') ? rawInput.split(',')[1] || '' : rawInput;
+    const cleaned = b64.replace(/\s+/g, '');
+    if (!cleaned) return null;
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(cleaned, 'base64'));
+    }
+    const bin = atob(cleaned);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export function buildMultiPageStudyPdfBytes(
   params: MultiPageStudyPdfParams
 ): Uint8Array {
@@ -313,6 +385,11 @@ export function buildMultiPageStudyPdfBytes(
   let ops: string[] = [];
   let y = 800;
   const minY = 58;
+
+  const jpegBytes =
+    params.embeddedImage && params.embeddedImage.width > 0 && params.embeddedImage.height > 0
+      ? decodeBase64ToBytes(params.embeddedImage.dataUrlOrBase64)
+      : null;
 
   const pushFirstPageHeader = () => {
     ops.push('0.09 0.13 0.27 rg');
@@ -361,6 +438,28 @@ export function buildMultiPageStudyPdfBytes(
 
   pushFirstPageHeader();
 
+  // Embed visual diagram on Page 1 if supplied (e.g. Mind Map snapshot)
+  if (jpegBytes && jpegBytes.length > 32 && params.embeddedImage) {
+    const maxW = 515;
+    const maxH = 260;
+    const scale = Math.min(maxW / params.embeddedImage.width, maxH / params.embeddedImage.height);
+    const drawW = Math.max(120, Math.round(params.embeddedImage.width * scale));
+    const drawH = Math.max(80, Math.round(params.embeddedImage.height * scale));
+    ensureSpace(drawH + 34);
+    const drawX = Math.round(40 + (maxW - drawW) / 2);
+    const drawY = Math.round(y - drawH);
+
+    ops.push('0.97 0.98 1.00 rg 0.82 0.86 0.94 RG 0.8 w');
+    ops.push(`${drawX - 4} ${drawY - 4} ${drawW + 8} ${drawH + 8} re B`);
+    ops.push(`q ${drawW} 0 0 ${drawH} ${drawX} ${drawY} cm /Im1 Do Q`);
+    y = drawY - 14;
+    if (params.embeddedImage.caption) {
+      ops.push('0.40 0.45 0.56 rg');
+      ops.push(`BT /F1 8.5 Tf 42 ${y} Td (${escapePdfText(params.embeddedImage.caption)}) Tj ET`);
+      y -= 16;
+    }
+  }
+
   for (const section of params.sections) {
     ensureSpace(46);
 
@@ -385,7 +484,7 @@ export function buildMultiPageStudyPdfBytes(
       y -= 11;
     }
 
-    if (section.lines.length > 0) {
+    if (section.lines.length > 0 || section.table) {
       ops.push('0.84 0.87 0.93 RG 0.7 w');
       ops.push(`40 ${y + 3} m 555 ${y + 3} l S`);
       y -= 10;
@@ -413,6 +512,50 @@ export function buildMultiPageStudyPdfBytes(
         y -= 3;
       }
 
+      // Structured Table Rendering
+      if (section.table && section.table.headers.length >= 2) {
+        const cols = section.table.headers.slice(0, 5);
+        const colW = Math.floor(512 / cols.length);
+        const maxCellChars = Math.max(12, Math.floor((colW - 10) / 5.2));
+        const tableRows = [cols, ...section.table.rows.slice(0, 18)];
+
+        for (let rIdx = 0; rIdx < tableRows.length; rIdx += 1) {
+          const isHeader = rIdx === 0;
+          const rowCells = cols.map((_, cIdx) =>
+            wrapPdfLines(String(tableRows[rIdx][cIdx] || ''), maxCellChars).slice(0, 3)
+          );
+          const maxLines = Math.max(1, ...rowCells.map((c) => c.length));
+          const rowH = maxLines * 12 + 8;
+          ensureSpace(rowH + 4);
+
+          const topY = y + 6;
+          const botY = topY - rowH;
+          if (isHeader) {
+            ops.push(`0.16 0.24 0.56 rg 40 ${botY} ${colW * cols.length} ${rowH} re f`);
+          } else if (rIdx % 2 === 0) {
+            ops.push(`0.96 0.97 0.99 rg 40 ${botY} ${colW * cols.length} ${rowH} re f`);
+          }
+          ops.push(`0.78 0.82 0.90 RG 0.5 w 40 ${botY} ${colW * cols.length} ${rowH} re S`);
+
+          for (let cIdx = 0; cIdx < cols.length; cIdx += 1) {
+            const cellX = 40 + cIdx * colW;
+            if (cIdx > 0) {
+              ops.push(`0.78 0.82 0.90 RG 0.5 w ${cellX} ${botY} m ${cellX} ${topY} l S`);
+            }
+            const lines = rowCells[cIdx];
+            ops.push(isHeader ? '1 1 1 rg' : '0.14 0.17 0.24 rg');
+            lines.forEach((txt, lIdx) => {
+              const textY = topY - 12 - lIdx * 12;
+              ops.push(
+                `BT ${isHeader ? '/F2' : '/F1'} 8.8 Tf ${cellX + 5} ${textY} Td (${escapePdfText(txt)}) Tj ET`
+              );
+            });
+          }
+          y = botY - 4;
+        }
+        y -= 6;
+      }
+
       y -= 9;
     } else {
       y -= 4;
@@ -424,17 +567,36 @@ export function buildMultiPageStudyPdfBytes(
   const totalPages = pagesOps.length;
   const encoder = new TextEncoder();
 
-  // Object numbering:
-  // 1: Catalog, 2: Pages, 3: Font F1 (Helvetica), 4: Font F2 (Helvetica-Bold)
-  // Then for each page p (0..totalPages-1):
-  //   pageObjId = 5 + p * 2
-  //   contentObjId = 6 + p * 2
+  const concatBytes = (parts: Uint8Array[]): Uint8Array => {
+    const total = parts.reduce((acc, p) => acc + p.length, 0);
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) {
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  };
+
+  // Object IDs:
+  // 1: Catalog, 2: Pages, 3: F1, 4: F2
+  // Optional 5: Image XObject /Im1 (when embeddedImage provided)
+  const hasImage = Boolean(jpegBytes && jpegBytes.length > 32 && params.embeddedImage);
+  const firstPageId = hasImage ? 6 : 5;
   const pageObjIds: number[] = [];
-  const objects: string[] = [];
+  const dynamicObjectBytes: Uint8Array[] = [];
+
+  if (hasImage && jpegBytes && params.embeddedImage) {
+    const imgHeader = encoder.encode(
+      `5 0 obj\n<< /Type /XObject /Subtype /Image /Width ${Math.round(params.embeddedImage.width)} /Height ${Math.round(params.embeddedImage.height)} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
+    );
+    const imgFooter = encoder.encode(`\nendstream\nendobj\n`);
+    dynamicObjectBytes.push(concatBytes([imgHeader, jpegBytes, imgFooter]));
+  }
 
   for (let p = 0; p < totalPages; p++) {
-    const pageId = 5 + p * 2;
-    const contentId = 6 + p * 2;
+    const pageId = firstPageId + p * 2;
+    const contentId = firstPageId + p * 2 + 1;
     pageObjIds.push(pageId);
 
     const pageOps = [...pagesOps[p]];
@@ -447,40 +609,52 @@ export function buildMultiPageStudyPdfBytes(
     );
 
     const streamStr = pageOps.join('\n') + '\n';
-    const streamByteLen = encoder.encode(streamStr).length;
+    const streamBytes = encoder.encode(streamStr);
+    const xObjectDict = hasImage ? ' /XObject << /Im1 5 0 R >>' : '';
 
-    objects.push(
-      `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>\nendobj\n`
+    dynamicObjectBytes.push(
+      encoder.encode(
+        `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xObjectDict} >> /Contents ${contentId} 0 R >>\nendobj\n`
+      )
     );
-    objects.push(
-      `${contentId} 0 obj\n<< /Length ${streamByteLen} >>\nstream\n${streamStr}endstream\nendobj\n`
+    dynamicObjectBytes.push(
+      concatBytes([
+        encoder.encode(`${contentId} 0 obj\n<< /Length ${streamBytes.length} >>\nstream\n`),
+        streamBytes,
+        encoder.encode(`endstream\nendobj\n`),
+      ])
     );
   }
 
-  const orderedObjects: string[] = [
-    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-    `2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${totalPages} >>\nendobj\n`,
-    '3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
-    ...objects,
+  const staticObjects: Uint8Array[] = [
+    encoder.encode('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'),
+    encoder.encode(
+      `2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${totalPages} >>\nendobj\n`
+    ),
+    encoder.encode('3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n'),
+    encoder.encode('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n'),
   ];
 
-  let pdf = '%PDF-1.4\n';
+  const allObjects = [...staticObjects, ...dynamicObjectBytes];
+  const chunks: Uint8Array[] = [encoder.encode('%PDF-1.4\n')];
+  let currentOffset = chunks[0].length;
   const offsets: number[] = [0];
-  for (const obj of orderedObjects) {
-    offsets.push(encoder.encode(pdf).length);
-    pdf += obj;
+
+  for (const objBytes of allObjects) {
+    offsets.push(currentOffset);
+    chunks.push(objBytes);
+    currentOffset += objBytes.length;
   }
 
-  const xrefOffset = encoder.encode(pdf).length;
-  pdf += `xref\n0 ${orderedObjects.length + 1}\n`;
-  pdf += '0000000000 65535 f \n';
-  for (let i = 1; i <= orderedObjects.length; i++) {
-    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  const xrefOffset = currentOffset;
+  let xrefStr = `xref\n0 ${allObjects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= allObjects.length; i++) {
+    xrefStr += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   }
-  pdf += `trailer\n<< /Size ${orderedObjects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  xrefStr += `trailer\n<< /Size ${allObjects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  chunks.push(encoder.encode(xrefStr));
 
-  return encoder.encode(pdf);
+  return concatBytes(chunks);
 }
 
 export function buildMultiPageStudyPdfBlob(params: MultiPageStudyPdfParams): Blob {

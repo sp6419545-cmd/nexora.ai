@@ -25,7 +25,7 @@ export interface UserProfile {
   xpAchievedAtMs?: number;
   accuracy: number;
   dailyStudyGoalMinutes?: number;
-  themePreference?: 'light' | 'dark' | 'aurora';
+  themePreference?: 'light' | 'dark' | 'midnight_aurora' | 'ocean' | 'aurora';
   themeStudio?: ThemeStudioConfig;
   coins?: number;
   gamingStats?: {
@@ -136,6 +136,8 @@ export interface Question {
   tags?: string[];
   year?: number; // e.g., 2023 for PYQ
   examType?: 'JEE Main' | 'JEE Advanced' | 'JEE Foundation' | 'ICSE Board';
+  formula?: string;
+  sourceRef?: string;
   isPublished?: boolean;
 }
 
@@ -646,9 +648,23 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
   imageUrl?: string;
+  attachedImages?: string[];
+  attachedFileNames?: string[];
   latexFormulas?: string[];
   suggestedFollowUps?: string[];
   isError?: boolean;
+  moduleId?: NexoraModuleId;
+  engineBadge?: string;
+  svgDiagram?: string;
+  diagramTitle?: string;
+  citations?: Array<{
+    sourceLabel: string;
+    bookTitle?: string;
+    chapter?: string;
+    pageNumber?: number | null;
+  }>;
+  practiceQuestions?: Question[];
+  honestDisclosure?: string;
 }
 
 export interface TestSession {
@@ -800,6 +816,7 @@ export interface AiStudioVideoRecord {
   length: AiStudioLength;
   voice: AiStudioVoice;
   quality?: AiStudioQuality;
+  aspectRatio?: AiVideoAspectRatio;
   durationSec: number;
   sceneCount: number;
   scenes: AiStudioScene[];
@@ -1016,7 +1033,7 @@ export interface AdminAuditLogRecord {
   timestampMs: number;
 }
 
-export type GoogleServiceId = 'openai';
+export type GoogleServiceId = 'gemini' | 'gemini_tutor' | 'gemini_image' | 'gemini_video' | 'openai';
 
 export interface GlobalIntegrationSetting {
   serviceId: GoogleServiceId;
@@ -1039,6 +1056,7 @@ export interface UserGoogleIntegrationRecord {
 
 export type ThemePresetId =
   | 'default'
+  | 'midnight_aurora'
   | 'cyber_neon'
   | 'midnight_galaxy'
   | 'ocean_blue'
@@ -1085,6 +1103,10 @@ export type ImageStudioStyleId =
   | 'realistic'
   | 'cinematic'
   | '3d_render'
+  | '3d'
+  | 'educational'
+  | 'artistic'
+  | 'cartoon'
   | 'anime'
   | 'digital_art'
   | 'watercolor'
@@ -1151,8 +1173,572 @@ export interface NaroxaImageAdminConfig {
   updatedBy?: string;
 }
 
+// =============================================================================
+// NEXORA INTELLIGENCE ENGINE (10 Unified Modules, Book Intelligence, Memory)
+// =============================================================================
 
+export type NexoraModuleId =
+  | 'ai_tutor'
+  | 'ai_pro'
+  | 'jee_tutor'
+  | 'image_pro'
+  | 'book_intelligence'
+  | 'question_solver'
+  | 'revision_assistant'
+  | 'practice_generator'
+  | 'doubt_solver'
+  | 'knowledge_library';
 
+export type QuestionTypeDetected =
+  | 'mcq'
+  | 'numerical'
+  | 'assertion_reason'
+  | 'true_false'
+  | 'fill_blank'
+  | 'short'
+  | 'long'
+  | 'diagram'
+  | 'formula'
+  | 'exercise'
+  | 'pyq';
 
+export interface PendingTutorContextPayload {
+  id: string;
+  prompt: string;
+  module?: NexoraModuleId;
+  subjectId?: SubjectId;
+  chapterTitle?: string;
+  classLevel?: string;
+  questionText?: string;
+  options?: string[];
+  selectedAnswer?: string;
+  correctAnswer?: string;
+  difficulty?: string;
+  examType?: string;
+  imageUrl?: string;
+  autoSend?: boolean;
+}
+
+export type KnowledgeChunkType =
+  | 'concept'
+  | 'definition'
+  | 'formula'
+  | 'example'
+  | 'exercise'
+  | 'chunk';
+
+export interface KnowledgeBookMetadata {
+  id: string;
+  title: string;
+  fileName: string;
+  classLevel: string;
+  subjectId: SubjectId | 'general';
+  board?: 'ICSE' | 'JEE' | 'Reference';
+  totalPages: number;
+  chunkCount: number;
+  sizeBytes: number;
+  chapterTitles: string[];
+  definitionsCount: number;
+  formulasCount: number;
+  sourceType: 'user_local' | 'admin_shared' | 'starter_library';
+  uploadedByUid?: string;
+  indexedAt: string;
+  indexedAtMs: number;
+  errorStatus?: string;
+}
+
+export interface KnowledgeBookChunk {
+  id: string;
+  bookId: string;
+  bookTitle: string;
+  classLevel: string;
+  subjectId: SubjectId | 'general';
+  pageNumber: number | null; // null if source file had no reliable pagination (e.g. .txt)
+  chapter: string;
+  heading: string;
+  chunkType: KnowledgeChunkType;
+  text: string;
+  keywords: string[];
+}
+
+export interface BookSearchMatch {
+  chunk: KnowledgeBookChunk;
+  score: number;
+  matchedTerms: string[];
+}
+
+export interface SavedQuestionBookmark {
+  questionId: string;
+  question: string;
+  subjectId: SubjectId;
+  chapterTitle: string;
+  classLevel?: string;
+  savedAtMs: number;
+}
+
+export interface RevisionProgressEntry {
+  topicKey: string;
+  subjectId: SubjectId;
+  chapterTitle: string;
+  masteryLevel: 'learning' | 'revised' | 'mastered';
+  lastRevisedAtMs: number;
+  notes?: string;
+}
+
+export interface PracticeHistoryEntry {
+  id: string;
+  subjectId: SubjectId;
+  chapterTitle: string;
+  questionCount: number;
+  correctCount: number;
+  attemptedAtMs: number;
+}
+
+export interface LearningMemoryState {
+  recentSubjects: string[];
+  recentChapters: Array<{ subjectId: string; chapterTitle: string; visitedAtMs: number }>;
+  savedQuestions: SavedQuestionBookmark[];
+  bookReferences: Array<{ bookId: string; bookTitle: string; lastPage?: number | null; accessedAtMs: number }>;
+  practiceHistory: PracticeHistoryEntry[];
+  revisionProgress: RevisionProgressEntry[];
+  updatedAtMs: number;
+}
+
+export interface TutorConversationMessageRecord {
+  id: string;
+  sender: 'user' | 'ai';
+  text: string;
+  moduleId?: NexoraModuleId;
+  sourceBadge?: string;
+  questionType?: QuestionTypeDetected;
+  timestampMs: number;
+  svgDiagram?: string;
+  citations?: Array<{
+    sourceLabel: string;
+    bookTitle?: string;
+    chapter?: string;
+    pageNumber?: number | null;
+  }>;
+}
+
+export interface TutorConversationRecord {
+  id: string;
+  title: string;
+  moduleId: NexoraModuleId;
+  subjectId?: string;
+  chapterTitle?: string;
+  classLevel?: string;
+  messages: TutorConversationMessageRecord[];
+  updatedAtMs: number;
+}
+
+// =============================================================================
+// OFFICIAL GOOGLE GEMINI API INTEGRATION TYPES (Tutor, Image Pro, Video Studio)
+// =============================================================================
+
+export type GeminiServiceKey = 'tutor' | 'image' | 'video';
+
+export type GeminiAiErrorCode =
+  | 'MISSING_GEMINI_API_KEY'
+  | 'API_KEY_INVALID'
+  | 'PERMISSION_DENIED'
+  | 'QUOTA_EXCEEDED'
+  | 'MODEL_UNAVAILABLE'
+  | 'SERVICE_DISABLED'
+  | 'CONCURRENCY_LIMIT'
+  | 'RATE_LIMITED'
+  | 'INVALID_INPUT'
+  | 'SAFETY_BLOCKED'
+  | 'CONNECTIVITY_ERROR'
+  | 'INTERNAL_ERROR';
+
+export interface GeminiServiceHealthItem {
+  service: GeminiServiceKey;
+  label: string;
+  model: string;
+  enabled: boolean;
+  configured: boolean;
+  verified?: boolean;
+  requiresPaidTier?: boolean;
+  tierBlocked?: boolean;
+  connectionLabel?: 'Connected' | 'Temporarily unavailable' | 'Offline' | 'Paid Tier Required';
+  status: 'ready' | 'unconfigured' | 'disabled' | 'error';
+  tierNote: string;
+  lastCheckedAt?: string;
+  lastError?: string | null;
+}
+
+export interface GeminiAiAdminConfig {
+  aiTutorEnabled: boolean;
+  imageProEnabled: boolean;
+  videoStudioEnabled: boolean;
+  tutorModel: string;
+  imageModel: string;
+  videoModel: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface GeminiAiDiagnosticEntry {
+  id: string;
+  service: GeminiServiceKey;
+  model: string;
+  errorCode: GeminiAiErrorCode;
+  message: string;
+  httpStatus: number;
+  billingRequired?: boolean;
+  quotaExceeded?: boolean;
+  timestamp: string;
+}
+
+export interface GeminiAiPerModelUsage {
+  model: string;
+  tier: 'free' | 'paid';
+  requests: number;
+  successCount: number;
+  failures: number;
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface GeminiAiStatusResponse {
+  ok: boolean;
+  keyConfigured: boolean;
+  provider: 'Google Gemini API';
+  config: GeminiAiAdminConfig;
+  services: Record<GeminiServiceKey, GeminiServiceHealthItem>;
+  videoQueue: {
+    activeCount: number;
+    queuedCount: number;
+    processingCount: number;
+    maxConcurrentPerUser: number;
+  };
+  usage: {
+    startedAt?: string;
+    totalRequests: number;
+    tutorRequests: number;
+    imageRequests: number;
+    videoRequests: number;
+    totalQuestionsSolved: number;
+    totalVisualsGenerated: number;
+    totalVisualsEdited: number;
+    totalStudioRuns: number;
+    successCount: number;
+    errorCount: number;
+    promptTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+    freeTierRequests: number;
+    paidTierRequests: number;
+    avgLatencyMs: number;
+    errorBreakdown: Record<string, number>;
+    perModel: GeminiAiPerModelUsage[];
+  };
+  diagnostics: GeminiAiDiagnosticEntry[];
+}
+
+export type GeminiTutorMode = 'tutor' | 'notes' | 'summary' | 'revision' | 'practice';
+export type GeminiTutorAnswerMode = 'fast' | 'deep';
+export type GeminiTutorBoard = 'ICSE' | 'CBSE' | 'Other' | 'JEE';
+export type GeminiTutorLanguage = 'en' | 'hi';
+
+export interface GeminiTutorAttachment {
+  mimeType: string;
+  dataBase64: string;
+  fileName?: string;
+  extractedText?: string;
+}
+
+export interface GeminiTutorRequest {
+  prompt: string;
+  classLevel?: string;
+  board?: GeminiTutorBoard;
+  examPrep?: string;
+  subjectId?: string;
+  chapterTitle?: string;
+  mode?: GeminiTutorMode;
+  answerMode?: GeminiTutorAnswerMode;
+  language?: GeminiTutorLanguage;
+  history?: Array<{ role: 'user' | 'model'; text: string }>;
+  attachment?: GeminiTutorAttachment;
+  attachments?: GeminiTutorAttachment[];
+}
+
+export interface GeminiTutorResponse {
+  ok: boolean;
+  answer: string;
+  model: string;
+  mode: GeminiTutorMode;
+  answerMode?: GeminiTutorAnswerMode;
+  board: GeminiTutorBoard;
+  examPrep?: string;
+  classLevel: string;
+  latencyMs: number;
+  createdAt: string;
+}
+
+export interface GeminiImageRequest {
+  prompt: string;
+  style?: ImageStudioStyleId;
+  aspectRatio?: '1:1' | '16:9' | '9:16' | '4:3';
+  quality?: ImageStudioQualityOption;
+  mode?: 'generate' | 'edit';
+  referenceImageBase64?: string;
+  referenceImageMimeType?: string;
+}
+
+export interface GeminiImageResponse {
+  ok: boolean;
+  imageDataUrl: string;
+  mimeType: string;
+  model: string;
+  enhancedPrompt: string;
+  style: ImageStudioStyleId;
+  aspectRatio: '1:1' | '16:9' | '9:16' | '4:3';
+  quality: ImageStudioQualityOption;
+  sourceType?: 'cloud_gemini_image' | 'gemini_svg' | 'local_canvas';
+  svgMarkup?: string;
+  latencyMs: number;
+  createdAt: string;
+}
+
+export type AiVideoAspectRatio = '16:9' | '9:16';
+export type AiVideoDurationOption = '5s' | '8s' | '10s' | '15s';
+export type AiVideoStyleOption = 'cinematic' | 'educational' | '3d_animation' | 'realistic' | 'anime';
+export type AiVideoJobStatus = 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled';
+
+export interface AiVideoJobRecord {
+  id: string;
+  userId?: string;
+  prompt: string;
+  aspectRatio: AiVideoAspectRatio;
+  duration: AiVideoDurationOption;
+  style: AiVideoStyleOption;
+  mode: 'text_to_video' | 'image_to_video';
+  model: string;
+  status: AiVideoJobStatus;
+  progress: number;
+  statusMessage?: string;
+  videoUrl?: string;
+  downloadUrl?: string;
+  mimeType?: string;
+  errorCode?: GeminiAiErrorCode;
+  errorMessage?: string;
+  billingRequired?: boolean;
+  quotaExceeded?: boolean;
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt: string;
+  updatedAtMs: number;
+}
+
+// =============================================================================
+// AI DIGITAL FLASHCARDS & PERSONAL STUDY LIBRARY TYPES
+// =============================================================================
+
+export type FlashcardMastery = 'new' | 'learning' | 'mastered';
+
+export interface FlashcardItem {
+  id: string;
+  front: string;
+  back: string;
+  hint?: string;
+  mastery: FlashcardMastery;
+}
+
+export interface FlashcardDeck {
+  id: string;
+  userId: string;
+  title: string;
+  sourceType: 'chapter' | 'notes' | 'file';
+  sourceLabel: string;
+  subjectId: string;
+  classLevel: string;
+  chapterTitle?: string;
+  generatorMode: 'gemini' | 'offline';
+  cards: FlashcardItem[];
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt: string;
+  updatedAtMs: number;
+}
+
+export interface GeminiFlashcardRequest {
+  sourceType: 'chapter' | 'notes' | 'file';
+  subjectId?: string;
+  classLevel?: string;
+  board?: GeminiTutorBoard;
+  chapterTitle?: string;
+  notesText: string;
+  cardCount?: number;
+  difficulty?: string;
+}
+
+export interface GeminiFlashcardResponse {
+  ok: boolean;
+  deckTitle: string;
+  cards: Array<{ front: string; back: string; hint?: string }>;
+  model: string;
+  latencyMs: number;
+  createdAt: string;
+}
+
+// =============================================================================
+// CODING STUDIO & AI CODING ASSISTANT TYPES
+// =============================================================================
+
+export type CodingLanguageId =
+  | 'html'
+  | 'css'
+  | 'javascript'
+  | 'python'
+  | 'c'
+  | 'cpp'
+  | 'java'
+  | 'sql';
+
+export interface CodingFile {
+  id: string;
+  name: string;
+  language: CodingLanguageId;
+  content: string;
+}
+
+export interface CodingProject {
+  id: string;
+  userId: string;
+  title: string;
+  language: CodingLanguageId;
+  description?: string;
+  files: CodingFile[];
+  lastOutput?: string;
+  completedChallenges?: string[];
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt: string;
+  updatedAtMs: number;
+}
+
+export type CodingAiAction =
+  | 'explain'
+  | 'debug'
+  | 'improve'
+  | 'generate'
+  | 'convert'
+  | 'exercise';
+
+export interface GeminiCodingRequest {
+  action: CodingAiAction;
+  language: CodingLanguageId;
+  targetLanguage?: CodingLanguageId;
+  code: string;
+  prompt?: string;
+  errorOutput?: string;
+}
+
+export interface GeminiCodingResponse {
+  ok: boolean;
+  action: CodingAiAction;
+  language: CodingLanguageId;
+  answer: string;
+  suggestedCode?: string;
+  model: string;
+  latencyMs: number;
+  createdAt: string;
+}
+
+// =============================================================================
+// AI STUDY WORKSPACE UNIFIED GEMINI SERVICE TYPES
+// =============================================================================
+
+export type GeminiWorkspaceToolId =
+  | 'notes_generator'
+  | 'summarizer'
+  | 'doubt_solver'
+  | 'formula_explainer'
+  | 'mind_map'
+  | 'revision_planner'
+  | 'question_generator'
+  | 'answer_evaluator'
+  | 'homework_assistant'
+  | 'concept_explainer'
+  | 'timetable'
+  | 'pdf_creator';
+
+export interface MindMapNode {
+  id: string;
+  label: string;
+  summary?: string;
+  children?: MindMapNode[];
+}
+
+export interface WorkspaceQuestionItem {
+  number: number;
+  type: 'mcq' | 'short' | 'long' | 'numerical' | 'application';
+  question: string;
+  options?: string[];
+  answer: string;
+  explanation?: string;
+}
+
+export interface WorkspaceTimetableSlot {
+  time: string;
+  activity: string;
+  focus: string;
+  blockType: 'study' | 'break' | 'revision' | 'practice';
+}
+
+export interface WorkspaceTimetableDay {
+  day: string;
+  goal: string;
+  slots: WorkspaceTimetableSlot[];
+}
+
+export interface WorkspacePdfSectionBlock {
+  heading: string;
+  paragraphs?: string[];
+  bullets?: string[];
+  table?: { headers: string[]; rows: string[][] };
+}
+
+export interface WorkspacePdfDocumentData {
+  title: string;
+  subtitle: string;
+  sections: WorkspacePdfSectionBlock[];
+}
+
+export interface GeminiWorkspaceRequest {
+  toolId: GeminiWorkspaceToolId;
+  subjectId?: string;
+  chapterTitle?: string;
+  classLevel?: string;
+  board?: GeminiTutorBoard;
+  difficulty?: 'Basic' | 'Intermediate' | 'Advanced' | 'JEE Advanced' | 'Easy' | 'Medium' | 'Hard';
+  prompt?: string;
+  sourceText?: string;
+  summaryLength?: 'short' | 'medium' | 'detailed';
+  questionCount?: 5 | 10 | 15 | 20;
+  questionTypes?: Array<'mcq' | 'short' | 'long' | 'numerical' | 'application'>;
+  explainerLevel?: 'beginner' | 'intermediate' | 'advanced';
+  attachment?: GeminiTutorAttachment;
+}
+
+export interface GeminiWorkspaceResponse {
+  ok: boolean;
+  toolId: GeminiWorkspaceToolId;
+  title: string;
+  markdown: string;
+  model: string;
+  latencyMs: number;
+  createdAt: string;
+  mindMap?: MindMapNode;
+  questions?: WorkspaceQuestionItem[];
+  answerKey?: Array<{ number: number; answer: string; explanation?: string }>;
+  timetable?: WorkspaceTimetableDay[];
+  pdfDocument?: WorkspacePdfDocumentData;
+}
 
 

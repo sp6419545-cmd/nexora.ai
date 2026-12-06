@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   ChevronUp,
   Flag,
@@ -19,7 +18,6 @@ import { ChatDirectoryUser, PublicChatMessage } from '../../types';
 import {
   canSendPublicMessage,
   formatMessageTime,
-  PUBLIC_CHAT_WARNING_TEXT,
 } from '../../utils/chatRoomUtils';
 import { formatClassTrackLabel } from '../../utils/xpEngine';
 import { uploadPublicChatImage } from '../../utils/imageUpload';
@@ -247,16 +245,6 @@ export const PublicChatWindow: React.FC<PublicChatWindowProps> = ({
           )}
         </div>
       </header>
-
-      {/* Mandatory Pinned Safety Warning Banner */}
-      <div
-        role="note"
-        aria-label="Public Chat Safety Warning"
-        className="px-4 py-2.5 bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-200 text-xs font-semibold flex items-start sm:items-center gap-2.5 shrink-0"
-      >
-        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
-        <p className="leading-snug">{PUBLIC_CHAT_WARNING_TEXT}</p>
-      </div>
 
       {/* Messages Feed */}
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-3">

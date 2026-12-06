@@ -1,4 +1,5 @@
 import {
+  collection,
   doc,
   onSnapshot,
   setDoc,
@@ -9,6 +10,7 @@ import {
 } from '../firebase';
 import { formatAdminAuthError } from '../utils/systemStatusUtils';
 import {
+  GeminiAiStatusResponse,
   GlobalIntegrationSetting,
   GoogleServiceId,
   UserGoogleIntegrationRecord,
@@ -30,16 +32,40 @@ export const GOOGLE_INTEGRATION_CATEGORIES: Array<'AI Services'> = ['AI Services
 
 export const GOOGLE_SERVICES_CATALOG: GoogleServiceCatalogEntry[] = [
   {
-    id: 'openai',
-    name: 'NEXORA Multi-AI Engine (Gemini Free • Hugging Face Free • Optional OpenAI)',
-    shortName: 'Multi-AI Engine',
+    id: 'gemini_tutor',
+    name: 'Gemini AI Tutor (Class 8–12 • ICSE / CBSE / JEE)',
+    shortName: 'AI Tutor',
     category: 'AI Services',
     description:
-      'Server-side AI Tutor, streaming reasoning, Bio Lab Tutor, AI Study Workspace, Image Studio, and Audio Speech using free-tier Gemini 4 Hydrogen and Hugging Face Inference with optional OpenAI failover.',
+      'Official Google Gemini 4 free-tier educational tutor supporting step-by-step numericals, notes/summary/revision/practice modes, Hindi/English, and image/PDF analysis.',
     scopes: [],
     connectionType: 'server_api',
-    accentClass: 'from-emerald-600 to-indigo-600',
-    badgeText: 'Multi-AI Free',
+    accentClass: 'from-indigo-600 to-cyan-600',
+    badgeText: 'gemini-4-hydrogen',
+  },
+  {
+    id: 'gemini_image',
+    name: 'Gemini AI Image Pro',
+    shortName: 'AI Image Pro',
+    category: 'AI Services',
+    description:
+      'High-craft visual generation and reference image editing powered by Gemini Image models with Educational, 3D, Realistic, Cinematic, Artistic, and Cartoon styles.',
+    scopes: [],
+    connectionType: 'server_api',
+    accentClass: 'from-purple-600 to-pink-600',
+    badgeText: 'gemini-3.1-flash-lite-image',
+  },
+  {
+    id: 'gemini_video',
+    name: 'Gemini AI Video Studio',
+    shortName: 'AI Video Studio',
+    category: 'AI Services',
+    description:
+      'Text-to-Video and Image-to-Video generation powered by Gemini Omni 1.2 Flash Interactions API with 16:9 / 9:16 framing, durations, and async job queue.',
+    scopes: [],
+    connectionType: 'server_api',
+    accentClass: 'from-blue-600 to-indigo-600',
+    badgeText: 'gemini-omni-1.2-flash',
   },
 ];
 
@@ -110,14 +136,13 @@ export function subscribeUserGoogleIntegrations(
     return () => {};
   }
   return onSnapshot(
-    doc(db, 'users', uid, 'googleIntegrations', 'openai'),
+    collection(db, 'users', uid, 'googleIntegrations'),
     (snap) => {
-      if (!snap.exists()) {
-        onChange({});
-        return;
-      }
-      const data = snap.data() as UserGoogleIntegrationRecord;
-      onChange({ openai: data });
+      const next: Partial<Record<GoogleServiceId, UserGoogleIntegrationRecord>> = {};
+      snap.forEach((d) => {
+        next[d.id as GoogleServiceId] = d.data() as UserGoogleIntegrationRecord;
+      });
+      onChange(next);
     },
     (err) => {
       console.warn('Integration listener warning:', err?.message || err);
@@ -136,14 +161,13 @@ export function subscribeGlobalIntegrationSettings(
     return () => {};
   }
   return onSnapshot(
-    doc(db, 'integrationSettings', 'openai'),
+    collection(db, 'integrationSettings'),
     (snap) => {
-      if (!snap.exists()) {
-        onChange({});
-        return;
-      }
-      const d = snap.data() as GlobalIntegrationSetting;
-      onChange({ openai: d });
+      const next: Partial<Record<GoogleServiceId, GlobalIntegrationSetting>> = {};
+      snap.forEach((d) => {
+        next[d.id as GoogleServiceId] = d.data() as GlobalIntegrationSetting;
+      });
+      onChange(next);
     },
     () => {
       // Unauthenticated or offline state — keep default enabled status
@@ -207,11 +231,7 @@ export interface AdminOpenAiStatusSnapshot {
   keySource: 'GEMINI_API_KEY' | 'HF_TOKEN' | 'OPENAI_API_KEY' | 'none';
   activeModel: string;
   fastModel: string;
-  providers?: {
-    gemini?: { configured: boolean; tier: 'free' | 'paid'; primaryModel: string; fastModel: string; ttsModel?: string };
-    huggingface?: { configured: boolean; tier: 'free' | 'paid'; primaryModel: string; fallbackModel: string };
-    openai?: { configured: boolean; tier: 'free' | 'paid'; primaryModel: string; fastModel: string };
-  };
+  gemini?: GeminiAiStatusResponse;
   status: 'connected' | 'not_configured' | 'error';
   backendHealthy: boolean;
   firebaseConfigured: boolean;
@@ -225,25 +245,94 @@ export interface AdminOpenAiStatusSnapshot {
   lastError: { code: string; message: string; timestamp: string } | null;
   serverUptimeSec: number;
   usage?: {
+    startedAt?: string;
     totalRequests?: number;
+    tutorRequests?: number;
+    imageRequests?: number;
+    videoRequests?: number;
+    totalQuestionsSolved?: number;
+    totalVisualsGenerated?: number;
+    totalVisualsEdited?: number;
+    totalStudioRuns?: number;
+    totalFailures?: number;
+    successCount?: number;
+    errorCount?: number;
     cacheHits?: number;
+    promptTokens?: number;
+    outputTokens?: number;
     totalTokens?: number;
     estimatedCostUsd?: number;
+    freeTierRequests?: number;
+    paidTierRequests?: number;
     avgLatencyMs?: number;
     errorBreakdown?: Record<string, number>;
+    perModel?: GeminiAiStatusResponse['usage']['perModel'];
   };
 }
 
 export type AdminOpenAiStatusPayload = AdminOpenAiStatusSnapshot;
 
 export async function fetchAdminOpenAiStatus(): Promise<AdminOpenAiStatusSnapshot> {
-  const { ok, status, data } = await fetchAdminJson<AdminOpenAiStatusSnapshot & { error?: string; message?: string }>(
-    '/api/admin/ai/status'
-  );
+  const { ok, status, data } = await fetchAdminJson<{
+    ok?: boolean;
+    error?: string;
+    message?: string;
+    gemini?: GeminiAiStatusResponse;
+    openai?: Partial<AdminOpenAiStatusSnapshot>;
+    usage?: AdminOpenAiStatusSnapshot['usage'];
+    system?: {
+      firebaseConfigured?: boolean;
+      firebaseProjectId?: string;
+      uptimeSec?: number;
+    };
+  }>('/api/admin/naroxa/status');
   if (!ok) {
     throw new Error(formatAdminAuthError(data?.error || data?.message, status));
   }
-  return data;
+  const snap = data?.openai || {};
+  const gemini = data?.gemini;
+  const keyConfigured = Boolean(gemini?.keyConfigured ?? snap.geminiConfigured ?? false);
+  const firstDiag = gemini?.diagnostics?.[0];
+
+  return {
+    authorized: Boolean(snap.authorized ?? true),
+    provider: String(snap.provider || 'Google Gemini API'),
+    configured: keyConfigured,
+    multiAiConfigured: keyConfigured,
+    openaiConfigured: false,
+    geminiConfigured: keyConfigured,
+    huggingFaceConfigured: false,
+    activeProviderId: 'gemini',
+    activeProviderLabel: String(
+      snap.activeProviderLabel ||
+        (keyConfigured ? 'Google Gemini API Connected' : 'Google Gemini API (GEMINI_API_KEY not configured)')
+    ),
+    keySource: keyConfigured ? 'GEMINI_API_KEY' : 'none',
+    activeModel: String(snap.activeModel || gemini?.config?.tutorModel || 'gemini-4-hydrogen'),
+    fastModel: String(snap.fastModel || gemini?.config?.tutorModel || 'gemini-4-hydrogen'),
+    gemini,
+    status: keyConfigured ? (firstDiag ? 'error' : 'connected') : 'not_configured',
+    backendHealthy: Boolean(snap.backendHealthy ?? data?.ok ?? true),
+    firebaseConfigured: Boolean(snap.firebaseConfigured ?? data?.system?.firebaseConfigured),
+    firebaseProjectId: String(
+      snap.firebaseProjectId || data?.system?.firebaseProjectId || 'gen-lang-client-0249649312'
+    ),
+    totalSuccessCount: gemini?.usage?.successCount ?? 0,
+    totalErrorCount: gemini?.usage?.errorCount ?? 0,
+    errorsByCategory: gemini?.usage?.errorBreakdown || {},
+    lastCheckedAt: snap.lastCheckedAt || null,
+    lastSuccessAt: snap.lastSuccessAt || null,
+    lastLatencyMs: snap.lastLatencyMs ?? null,
+    lastError: firstDiag
+      ? {
+          code: firstDiag.errorCode,
+          message: firstDiag.message,
+          timestamp: firstDiag.timestamp,
+        }
+      : null,
+    serverUptimeSec: Number(snap.serverUptimeSec ?? data?.system?.uptimeSec ?? 0),
+    usage: data?.usage || gemini?.usage,
+  };
 }
 
 export async function runAdminOpenAiLiveTest(): Promise<{
@@ -256,43 +345,56 @@ export async function runAdminOpenAiLiveTest(): Promise<{
   diagnostic?: { code: string; message: string };
   statusSnapshot?: AdminOpenAiStatusSnapshot;
 }> {
-  const { status, data } = await fetchAdminJson<any>('/api/admin/ai/test', {
+  const { ok, status, data } = await fetchAdminJson<{
+    ok?: boolean;
+    keyConfigured?: boolean;
+    results?: Array<{
+      ok: boolean;
+      service: string;
+      model: string;
+      latencyMs: number;
+      message: string;
+      errorCode?: string;
+    }>;
+    error?: string;
+    message?: string;
+  }>('/api/admin/ai/test', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ service: 'tutor' }),
   });
-  if (status === 401 || status === 403 || status === 500) {
-    if (!data?.diagnostic && data?.error) {
-      throw new Error(formatAdminAuthError(data.error, status));
-    }
+
+  if (!ok && status >= 400 && status !== 200) {
+    throw new Error(formatAdminAuthError(data?.error || data?.message, status));
   }
+
+  const tutorRes = data?.results?.[0];
   return {
-    ok: Boolean(data?.ok),
-    latencyMs: Number(data?.latencyMs || 0),
-    model: String(data?.model || ''),
-    providerUsed: data?.providerUsed,
-    replyPreview: data?.replyPreview,
-    providers: Array.isArray(data?.providers) ? data.providers : undefined,
-    diagnostic: data?.diagnostic,
-    statusSnapshot: data?.statusSnapshot,
+    ok: Boolean(tutorRes?.ok),
+    latencyMs: Number(tutorRes?.latencyMs ?? 0),
+    model: String(tutorRes?.model || 'gemini-4-hydrogen'),
+    providerUsed: 'gemini',
+    replyPreview: tutorRes?.message || '',
+    diagnostic: tutorRes && !tutorRes.ok
+      ? {
+          code: tutorRes.errorCode || 'CONNECTIVITY_ERROR',
+          message: tutorRes.message,
+        }
+      : undefined,
   };
 }
 
 export async function clearAdminAiDiagnostics(): Promise<boolean> {
-  const { ok, status, data } = await fetchAdminJson<{ ok?: boolean; error?: string; message?: string }>(
-    '/api/admin/ai-diagnostics/clear',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    }
-  );
-  if (!ok) {
-    throw new Error(formatAdminAuthError(data?.error || data?.message, status));
-  }
-  return Boolean(data?.ok);
+  const { ok } = await fetchAdminJson<{ ok?: boolean }>('/api/admin/ai/diagnostics/clear', {
+    method: 'POST',
+  });
+  return ok;
 }
 
 export interface PublicOpenAiHealthResult {
   backendHealthy: boolean;
+  phase: string;
+  aiEnabled: boolean;
   multiAiConfigured: boolean;
   geminiConfigured: boolean;
   huggingFaceConfigured: boolean;
@@ -301,18 +403,16 @@ export interface PublicOpenAiHealthResult {
   activeProviderLabel: string;
   activeModel: string;
   fastModel: string;
+  imageModel?: string;
+  videoModel?: string;
   provider: string;
 }
 
 let cachedHealthResult: PublicOpenAiHealthResult | null = null;
 let cachedHealthTimestampMs = 0;
 let inFlightHealthPromise: Promise<PublicOpenAiHealthResult> | null = null;
-const HEALTH_CACHE_TTL_MS = 30_000;
+const HEALTH_CACHE_TTL_MS = 15_000;
 
-/**
- * Deduplicated + cached `/api/health` check so mounting UI cards never trigger redundant calls.
- * Pass `{ force: true }` when a user explicitly clicks "Check Health".
- */
 export async function fetchPublicOpenAiHealthStatus(options?: {
   force?: boolean;
 }): Promise<PublicOpenAiHealthResult> {
@@ -331,15 +431,19 @@ export async function fetchPublicOpenAiHealthStatus(options?: {
       const data = await resp.json().catch(() => ({}));
       const result: PublicOpenAiHealthResult = {
         backendHealthy: Boolean(resp.ok && data?.ok),
-        multiAiConfigured: Boolean(data?.multiAiConfigured ?? data?.hasAiKey ?? data?.openaiConfigured),
+        phase: String(data?.phase || 'gemini_key_unconfigured'),
+        aiEnabled: Boolean(data?.aiEnabled),
+        multiAiConfigured: Boolean(data?.geminiConfigured ?? data?.hasAiKey),
         geminiConfigured: Boolean(data?.geminiConfigured),
-        huggingFaceConfigured: Boolean(data?.huggingFaceConfigured),
-        openaiConfigured: Boolean(data?.openaiConfigured),
-        activeProviderId: String(data?.activeProviderId || 'gemini'),
-        activeProviderLabel: String(data?.activeProviderLabel || 'Google Gemini API (Free Tier)'),
-        activeModel: String(data?.activeModel || ''),
-        fastModel: String(data?.fastModel || ''),
-        provider: String(data?.provider || 'Multi-AI Engine (Gemini Free • Hugging Face Free • Optional OpenAI)'),
+        huggingFaceConfigured: false,
+        openaiConfigured: false,
+        activeProviderId: String(data?.activeProviderId || 'google_gemini'),
+        activeProviderLabel: String(data?.activeProviderLabel || 'Google Gemini API'),
+        activeModel: String(data?.activeModel || 'gemini-4-hydrogen'),
+        fastModel: String(data?.fastModel || 'gemini-4-hydrogen'),
+        imageModel: String(data?.imageModel || 'gemini-3.1-flash-lite-image'),
+        videoModel: String(data?.videoModel || 'gemini-omni-1.2-flash'),
+        provider: String(data?.provider || 'Google Gemini API'),
       };
       cachedHealthResult = result;
       cachedHealthTimestampMs = Date.now();
@@ -347,15 +451,17 @@ export async function fetchPublicOpenAiHealthStatus(options?: {
     } catch {
       return {
         backendHealthy: false,
+        phase: 'offline_fallback',
+        aiEnabled: false,
         multiAiConfigured: false,
         geminiConfigured: false,
         huggingFaceConfigured: false,
         openaiConfigured: false,
-        activeProviderId: 'gemini',
-        activeProviderLabel: 'Google Gemini API (Free Tier)',
-        activeModel: '',
-        fastModel: '',
-        provider: 'Multi-AI Engine (Gemini Free • Hugging Face Free • Optional OpenAI)',
+        activeProviderId: 'nexora_offline_engine',
+        activeProviderLabel: 'Backend Unavailable (Offline Educational Tools Active)',
+        activeModel: 'gemini-4-hydrogen',
+        fastModel: 'gemini-4-hydrogen',
+        provider: 'Google Gemini API',
       };
     } finally {
       inFlightHealthPromise = null;
