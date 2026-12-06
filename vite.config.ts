@@ -86,6 +86,19 @@ export default defineConfig(() => {
           navigateFallback: 'index.html',
         },
       }),
+      {
+        name: 'nexora-dev-manifest-link',
+        apply: 'serve' as const,
+        transformIndexHtml(html: string) {
+          if (html.includes('rel="manifest"')) {
+            return html;
+          }
+          return html.replace(
+            '</head>',
+            '    <link rel="manifest" href="/manifest.json" />\n  </head>'
+          );
+        },
+      },
     ],
     resolve: {
       alias: {

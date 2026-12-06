@@ -1482,14 +1482,14 @@ async function startServer() {
         appType: 'spa',
       });
 
+      app.get('/manifest.json', (_req: Request, res: Response) => {
+        res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.json(NEXORA_PWA_MANIFEST);
+      });
+
       // Prevent @vite/client from opening broken HMR WebSockets when DISABLE_HMR=true
       if (disableHmr) {
-        app.get('/manifest.json', (_req: Request, res: Response) => {
-          res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-cache');
-          res.json(NEXORA_PWA_MANIFEST);
-        });
-
         app.get('/@vite/client', async (req: Request, res: Response, next) => {
           try {
             const transformed = await vite.transformRequest('/@vite/client');
